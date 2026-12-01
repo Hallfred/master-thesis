@@ -1,6 +1,6 @@
 # Master's thesis preparatory work
 
-A PV-battery microgrid model for Smarter Solar: Adaptive Batteries.
+A household PV--battery energy model and sizing workflow for Smarter Solar.
 
 Exploring how lithium-ion cells and battery packs can be designed and optimized specifically for use in solar energy systems, with particular attention to how real world environmental conditions shape their performance and long term behavior. 
 Develop and use computational models that capture the influence of temperature variations, irradiation patterns, charging and discharging behavior, and geographic differences, to evaluate how these factors affect cell efficiency, stability, and aging. 
@@ -99,6 +99,27 @@ need a much larger grid of sizes or revised assumptions. For example:
 python pv_battery_model.py --city Oslo --country NO --pv-options 6 10 15 20 --battery-options 500 1000 2000
 ```
 
+## Reproduce the preparatory-report analysis
+
+The report's Madrid study uses the preserved hourly profiles and archived run metadata,
+first checks the original 48-design selection, then evaluates an expanded and refined
+760-design grid plus sensitivity cases. This dedicated analysis is separate from the
+default sizing grid in `pv_battery_model.py`.
+
+From the repository root, run:
+
+```sh
+python run_revision_study.py
+```
+
+The script reads `results/madrid_es/2019_2023/inputs/hourly_profiles.csv` and its
+archived metadata without downloading weather again. It creates a unique
+`revision_<run-id>` directory under the same study path and refuses to overwrite an
+existing run. The directory preserves a copy of the input, baseline reproduction,
+sizing and sensitivity tables, hourly dispatch, reliability and energy-ledger
+summaries, figures, and `run_metadata.json` with source/input hashes and numerical
+checks. The report's completed run ID is recorded in its Appendix.
+
 Python use follows the same workflow:
 
 ```python
@@ -169,18 +190,20 @@ curtailed and unmet demand is recorded, preserving the AC energy balance using
 actual integrated cell voltage/current. Physical cutoff events remain enabled;
 an infeasible rest or unusable cell raises an explicit error.
 
-The default SOC upper limit is **99.5%** (`--soc-max 0.995`); the voltage guard
-often limits charging earlier. MPC holds a small additional SOC reserve for
-side reactions. There are no long constant-voltage charging holds. SOC is the
-negative-electrode bulk stoichiometry relative to beginning-of-life endpoints,
-and the scheduling capacity proxy is **not** a measured capacity/SOH test.
+The current default SOC window is **20–80%** (`soc_min=0.20` and
+`--soc-max 0.80`); the voltage guard can narrow the usable range further. MPC
+holds a small additional SOC reserve for side reactions. There are no long
+constant-voltage charging holds. SOC is the negative-electrode bulk stoichiometry
+relative to beginning-of-life endpoints, and the scheduling capacity proxy is
+**not** a measured capacity/SOH test. Use each run's metadata when interpreting
+older results that may use different limits.
 
 Sizing, cost, coarse dispatch and DFN all use the immutable `PackSpec` constructed
 from `Case`: 13 series cells and `ceil(requested pack Ah / 5 Ah)` parallel cells,
 with 3.6 V nominal cell voltage. A 200 Ah pack is therefore **9.36 kWh** at
 46.8 V nominal in both models; the former 48 V sizing assumption is removed.
 Requested Ah, rounded Ah, cell counts, nominal kWh and SOC-window nameplate energy
-are reported separately. The default 15%-99.5% window gives 7.9092 kWh for this
+are reported separately. The default 20%-80% window gives 5.616 kWh for this
 pack, before ageing or voltage restrictions. C-rate specifies cell current
 (`0.5 * 5 Ah = 2.5 A`); coarse power uses nominal voltage, while DFN power uses
 `Ns * Np * Vcell * Icell`. Configure pack layout on `Case`, rather than separately

@@ -466,7 +466,7 @@ def simulate(c: Case, profiles: pd.DataFrame, pv_kwp: float,
         raise ValueError("Invalid sizing/power limit")
     if len(profiles) == 0 or not np.isfinite(profiles[["pv_kw_per_kwp", "load_kw", "ambient_c"]]).all().all():
         raise ValueError("Empty/nonfinite profiles")
-    if (profiles[["pv_kw_per_kwp", "load_kw"]] < 0).any().any() or profiles.load_kw.sum() <= 0:
+    if (profiles[["pv_kw_per_kwp", "load_kw"]] < 0).any().any():
         raise ValueError("Invalid generation/demand")
     if len(profiles) > 1 and not np.all(np.diff(profiles.index.asi8) == 3600000000000):
         raise ValueError("Expected consecutive hourly records")
@@ -488,7 +488,12 @@ def simulate(c: Case, profiles: pd.DataFrame, pv_kwp: float,
     temp_years = 0.0
     temp_efc = 0.0
     discharged_kwh = charged_kwh = unserved_kwh = curtailed_kwh = 0.0
+    year_values, year_index = np.unique(profiles.index.year, return_inverse=True)
+    year_load_kwh = np.bincount(year_index, weights=load)
+    year_unserved_kwh = np.zeros(len(year_values))
     desired_capacity_ah_seen = initial_capacity_ah
+    max_soc_lower_violation = 0.0
+    max_soc_upper_violation = 0.0
     if keep_trace:
         soc_trace = np.empty(n)
         cap_trace = np.empty(n)
@@ -532,10 +537,12 @@ def simulate(c: Case, profiles: pd.DataFrame, pv_kwp: float,
         charged_kwh += charge_kwh
         discharged_kwh += discharge_kwh
         unserved_kwh += unserved
+        year_unserved_kwh[year_index[i]] += unserved
         curtailed_kwh += curtailed
         if keep_trace:
             details.append((energy_before, battery_kwh, actual_capacity_kwh,
-                            charge_kwh, discharge_kwh, unserved, curtailed, fade_spill))
+                            charge_kwh, discharge_kwh, unserved, curtailed, fade_spill,
+                            direct_kwh))
 
         # temperature-weighted calendar age and equivalent full discharge cycles
         multiplier = c.temp_multiplier_per_10c ** (
@@ -547,13 +554,24 @@ def simulate(c: Case, profiles: pd.DataFrame, pv_kwp: float,
         if keep_trace:
             soc_trace[i] = battery_kwh / actual_capacity_kwh
             cap_trace[i] = initial_capacity_ah * soh
+        soc_after_dispatch = battery_kwh / actual_capacity_kwh
+        max_soc_lower_violation = max(max_soc_lower_violation, c.soc_min - soc_after_dispatch)
+        max_soc_upper_violation = max(max_soc_upper_violation, soc_after_dispatch - c.soc_max)
 
-    soh_end = max(0.0, 1.0 - c.calendar_fade * np.sqrt(temp_years)
-                  - c.cycle_fade_per_efc * temp_efc)
+    calendar_fade_fraction = c.calendar_fade * np.sqrt(temp_years)
+    cycle_fade_fraction = c.cycle_fade_per_efc * temp_efc
+    soh_end = max(0.0, 1.0 - calendar_fade_fraction - cycle_fade_fraction)
     final_capacity_ah = initial_capacity_ah * soh_end
+    final_capacity_kwh = nominal_kwh * soh_end
+    final_fade_spill = max(0.0, battery_kwh - c.soc_max * final_capacity_kwh)
+    battery_kwh -= final_fade_spill
+    fade_spill_total += final_fade_spill
     desired_capacity_ah_seen = min(desired_capacity_ah_seen, final_capacity_ah)
+    final_soc = battery_kwh / final_capacity_kwh if final_capacity_kwh > 0 else 0.0
+    max_soc_lower_violation = max(max_soc_lower_violation, c.soc_min - final_soc)
+    max_soc_upper_violation = max(max_soc_upper_violation, final_soc - c.soc_max)
     total_load = float(load.sum())
-    service_fraction = 1.0 - unserved_kwh / total_load
+    service_fraction = 1.0 if total_load == 0 else 1.0 - unserved_kwh / total_load
     cost_eur = (pv_kwp * c.eur_per_kwp_pv
                 + nominal_kwh * c.eur_per_kwh_battery)
     row = {
@@ -568,12 +586,35 @@ def simulate(c: Case, profiles: pd.DataFrame, pv_kwp: float,
         "end_capacity_ah": final_capacity_ah,
         "desired_capacity_ah": desired_capacity_ah_seen,
         "end_soh_pct": 100.0 * soh_end,
+        "calendar_fade_pct": 100.0 * calendar_fade_fraction,
+        "cycle_fade_pct": 100.0 * cycle_fade_fraction,
+        "weighted_efc": temp_efc,
+        "unweighted_efc": discharged_kwh / nominal_kwh,
+        "final_soc": final_soc,
+        "max_soc_lower_bound_violation": max(0.0, max_soc_lower_violation),
+        "max_soc_upper_bound_violation": max(0.0, max_soc_upper_violation),
         "served_pct": 100.0 * service_fraction,
+        "pv_available_kwh": float(pv.sum()),
+        "direct_pv_to_load_kwh": float(np.minimum(pv, load).sum()),
+        "demand_delivered_kwh": total_load - unserved_kwh,
         "unserved_kwh": unserved_kwh,
         "curtailed_kwh": curtailed_kwh,
+        "converter_loss_kwh": (charged_kwh / c.charge_efficiency - charged_kwh
+                                + discharged_kwh * (1.0 - c.discharge_efficiency)),
         "charge_throughput_kwh": charged_kwh,
         "discharge_throughput_kwh": discharged_kwh,
         "example_cost_eur": cost_eur,
+        **{
+            key: value
+            for year, demand_kwh, unserved_year_kwh in zip(
+                year_values, year_load_kwh, year_unserved_kwh
+            )
+            for key, value in (
+                (f"served_{year}_pct", 100.0 if demand_kwh == 0 else
+                 100.0 * (1.0 - unserved_year_kwh / demand_kwh)),
+                (f"unserved_{year}_kwh", unserved_year_kwh),
+            )
+        },
         "feasible": (
             desired_capacity_ah_seen >= c.min_soh * initial_capacity_ah
             and service_fraction >= c.target_service_fraction
@@ -585,9 +626,42 @@ def simulate(c: Case, profiles: pd.DataFrame, pv_kwp: float,
                           "capacity_ah": cap_trace}, index=profiles.index)
     trace[["energy_before_kwh", "energy_kwh", "available_capacity_kwh",
            "charge_dc_kwh", "discharge_dc_kwh", "unserved_kwh",
-           "curtailed_kwh", "fade_spill_kwh"]] = np.asarray(details)
+           "curtailed_kwh", "fade_spill_kwh", "direct_pv_to_load_kwh"]] = np.asarray(details)
+    trace["dispatch_capacity_kwh"] = trace["available_capacity_kwh"]
     trace["pv_kw"] = pv
     trace["load_kw"] = load
+    trace["charge_ac_kwh"] = trace["charge_dc_kwh"] / c.charge_efficiency
+    trace["discharge_ac_kwh"] = trace["discharge_dc_kwh"] * c.discharge_efficiency
+    trace["converter_loss_kwh"] = (
+        trace["charge_ac_kwh"] - trace["charge_dc_kwh"]
+        + trace["discharge_dc_kwh"] - trace["discharge_ac_kwh"]
+    )
+    trace["temperature_multiplier"] = c.temp_multiplier_per_10c ** (
+        (temp - c.reference_temp_c) / 10.0
+    )
+    trace["weighted_discharge_kwh"] = (
+        trace["discharge_dc_kwh"] * trace["temperature_multiplier"]
+    )
+    trace["calendar_age_years"] = (
+        trace["temperature_multiplier"].cumsum() / (365.25 * 24.0)
+    )
+    trace["weighted_efc"] = trace["weighted_discharge_kwh"].cumsum() / nominal_kwh
+    trace["calendar_fade_pct"] = (
+        100.0 * c.calendar_fade * np.sqrt(trace["calendar_age_years"])
+    )
+    trace["cycle_fade_pct"] = (
+        100.0 * c.cycle_fade_per_efc * trace["weighted_efc"]
+    )
+    trace["final_fade_spill_kwh"] = 0.0
+    if final_fade_spill:
+        trace.iloc[-1, trace.columns.get_loc("energy_kwh")] = battery_kwh
+        trace.iloc[-1, trace.columns.get_loc("fade_spill_kwh")] += final_fade_spill
+        trace.iloc[-1, trace.columns.get_loc("final_fade_spill_kwh")] = final_fade_spill
+    trace.iloc[-1, trace.columns.get_loc("capacity_ah")] = final_capacity_ah
+    trace.iloc[-1, trace.columns.get_loc("available_capacity_kwh")] = final_capacity_kwh
+    trace.iloc[-1, trace.columns.get_loc("soc")] = (
+        battery_kwh / final_capacity_kwh if final_capacity_kwh > 0 else 0.0
+    )
     # SOC and capacity both refer to the dispatch hour; exact final SOH is in row.
     return row, trace
 

@@ -87,9 +87,9 @@ explicitly in the off-grid balance. Capacity used by the LP is nominal energy
 times `1 - max(LLI, LAM_negative, LAM_positive)/100`, a scheduling proxy that does
 not substitute for an electrochemical capacity test.
 
-The default 99.5% SOC ceiling avoids full-charge protocols; voltage constraints
-can impose a lower usable SOC. A 0.1 percentage-point scheduling reserve and a
-smaller rollout reserve allow for side reactions during rest. Default studies
-are independent 48-hour winter/summer windows for three particle-radius factors.
+The current default SOC window is 20-80%; voltage constraints can impose a
+narrower usable range. A 0.1 percentage-point scheduling reserve and a smaller
+rollout reserve allow for side reactions during rest. When enabled, default
+studies are independent 48-hour winter/summer windows for three particle-radius factors.
 Multi-year empirical sizing and short-window electrochemical degradation outputs
 are saved separately and must not be combined into a DFN lifetime claim.
