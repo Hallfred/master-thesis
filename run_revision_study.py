@@ -17,6 +17,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.patches import FancyArrowPatch, FancyBboxPatch, Patch
 import numpy as np
 import pandas as pd
 
@@ -143,6 +144,72 @@ def expanded_sizing(case, profiles):
         ),
     }
     return table, selected, sorted(pv_options), sorted(battery_options), boundary
+
+
+def refine_local_grid(table, case, profiles, pv_floor=3.0, pv_ceiling=15.0,
+                      battery_floor=25.0, battery_ceiling=1000.0):
+    coarse_count = len(table)
+    coarse_selected = choose_candidate(table)
+    pv_options = np.arange(
+        max(pv_floor, float(coarse_selected.pv_kwp) - 1.0),
+        min(pv_ceiling, float(coarse_selected.pv_kwp) + 1.0) + 1e-9,
+        0.25,
+    )
+    battery_options = np.arange(
+        max(battery_floor, float(coarse_selected.requested_pack_ah) - 100.0),
+        min(battery_ceiling, float(coarse_selected.requested_pack_ah) + 100.0) + 1e-9,
+        25.0,
+    )
+    refined = evaluate_grid(case, profiles, pv_options, battery_options, prior=table)
+    return refined, coarse_selected, coarse_count
+
+
+def normalize_annual_demand(load, case):
+    normalized = load.astype(float).copy()
+    for year in np.unique(normalized.index.year):
+        mask = normalized.index.year == year
+        annual_total = float(normalized.loc[mask].sum())
+        if annual_total <= 0:
+            raise ValueError(f"Cannot normalize zero demand in {year}")
+        normalized.loc[mask] *= case.annual_household_kwh / annual_total
+    return normalized
+
+
+def alternative_load_profiles(profiles, case):
+    reference = profiles["load_kw"].astype(float)
+    reference_annual = reference.groupby(reference.index.year).sum()
+    if not np.allclose(reference_annual.to_numpy(), case.annual_household_kwh,
+                       rtol=0.0, atol=1e-8):
+        reference = normalize_annual_demand(reference, case)
+    local_index = profiles.index.tz_convert(case.local_timezone)
+    local_dates = pd.Series(local_index.date, index=profiles.index)
+    daily_totals = reference.groupby(local_dates).transform("sum")
+    daily_hours = reference.groupby(local_dates).transform("size")
+    daily_flat = normalize_annual_demand(daily_totals / daily_hours, case)
+
+    daytime_weight = np.where(
+        (local_index.hour >= 10) & (local_index.hour < 16), 1.5,
+        np.where((local_index.hour >= 18) & (local_index.hour < 23), 0.7, 1.0),
+    )
+    daytime_shifted = normalize_annual_demand(
+        reference * daytime_weight, case
+    )
+
+    winter_weight = np.select(
+        [np.isin(local_index.month, [12, 1, 2]), np.isin(local_index.month, [6, 7, 8])],
+        [1.25, 0.75], default=1.0,
+    )
+    summer_weight = np.select(
+        [np.isin(local_index.month, [12, 1, 2]), np.isin(local_index.month, [6, 7, 8])],
+        [0.75, 1.25], default=1.0,
+    )
+    return {
+        "reference morning/evening": reference,
+        "flat within local day": daily_flat,
+        "daytime weighted": daytime_shifted,
+        "winter weighted": normalize_annual_demand(reference * winter_weight, case),
+        "summer weighted": normalize_annual_demand(reference * summer_weight, case),
+    }
 
 
 def reliability_outputs(trace, tolerance=SHORTFALL_TOLERANCE_KWH):
@@ -441,52 +508,148 @@ def make_plots(table, selected, trace, alternative_trace, critical_start, critic
     ax.set(xlabel="Illustrative capital cost [EUR]", ylabel="Demand served [%]",
            title="PV–battery sizing: cost and aggregate demand adequacy")
     ax.grid(alpha=.22)
-    ax.legend(fontsize="small")
+    ax.legend(fontsize="small", loc="upper center", bbox_to_anchor=(.5, -.12),
+              ncol=3)
+    inset = ax.inset_axes([0.54, 0.10, 0.43, 0.43])
+    inset.scatter(table["cost_eur"], table["served_pct"], s=10, alpha=.5,
+                  color="#7192a8")
+    inset.plot(frontier["cost_eur"], frontier["served_pct"], color="#d79419",
+               lw=1.4, marker="o", ms=2)
+    inset.scatter([selected.cost_eur], [selected.served_pct], marker="*", s=90,
+                  color="#a84646", edgecolor="black", linewidth=.4, zorder=5)
+    inset.axhline(100 * case.target_service_fraction, color="#a84646", ls="--", lw=1)
+    inset.set_xlim(max(0, selected.cost_eur - 3500), selected.cost_eur + 5000)
+    inset.set_ylim(max(98.8, 100 * case.target_service_fraction - 0.45), 100.05)
+    inset.tick_params(labelsize=7)
+    inset.grid(alpha=.2)
+    ax.indicate_inset_zoom(inset, edgecolor="#555555", linewidth=.8)
     fig.tight_layout()
     for ext in ("png", "pdf"):
         fig.savefig(output_dir / f"cost_service_frontier.{ext}", dpi=220, bbox_inches="tight")
     plt.close(fig)
 
-    fig, axes = plt.subplots(
-        5, 1, figsize=(9, 12), gridspec_kw={"height_ratios": [1.4, .8, .8, .8, .9]}
-    )
-    labels = ["PV available", "Demand delivered", "Battery AC discharge", "Battery AC charge"]
-    values = [accounting.iloc[0][key] / 1000 for key in (
-        "pv_available_ac_kwh", "demand_delivered_ac_kwh", "battery_discharge_ac_output_kwh",
-        "battery_charge_ac_input_kwh"
-    )]
-    axes[0].bar(labels, values, color=["#d79419", "#285c87", "#6397b1", "#9bb7c5"])
-    axes[0].set_ylabel("Energy [MWh]")
-    axes[0].set_title("Distinct AC-bus supply and use terms; bars are not additive across categories")
-    axes[1].bar(["Curtailed PV"], [accounting.iloc[0]["curtailed_pv_ac_kwh"] / 1000],
-                color="#e4bc6b")
-    axes[1].set_ylabel("Energy [MWh]")
-    axes[1].set_title("PV curtailment")
-    axes[2].bar(["Unserved demand"], [accounting.iloc[0]["unserved_demand_ac_kwh"]],
-                color="#a84646")
-    axes[2].set_ylabel("Energy [kWh]")
-    axes[2].set_title("Unserved demand (separate scale from curtailment)")
-    battery_labels = ["DC charge", "DC discharge"]
-    battery_values = [accounting.iloc[0][key] / 1000 for key in (
-        "battery_charge_dc_stored_kwh", "battery_discharge_dc_removed_kwh"
-    )]
-    axes[3].bar(battery_labels, battery_values, color=["#6397b1", "#285c87"])
-    axes[3].set_ylabel("Energy [MWh]")
-    axes[3].set_title("Battery-side throughput")
-    state_labels = ["Initial stored", "Final stored", "Fade adjustment", "Net change"]
-    state_values = [accounting.iloc[0][key] for key in (
-        "initial_stored_energy_kwh", "final_stored_energy_kwh",
-        "capacity_fade_state_adjustment_kwh", "net_stored_energy_change_kwh"
-    )]
-    axes[4].bar(state_labels, state_values, color=["#6397b1", "#285c87", "#a84646", "#888888"])
-    axes[4].set_ylabel("Energy [kWh]")
-    axes[4].set_title("Stored-energy endpoints and ageing state adjustment")
-    axes[4].set_ylim(min(-2.0, min(state_values) - 1.0), max(state_values) * 1.15)
-    for ax in axes:
-        ax.grid(axis="y", alpha=.2)
+    flows = accounting.iloc[0]
+    pv_total = flows["pv_available_ac_kwh"]
+    demand_total = flows["demand_delivered_ac_kwh"] + flows["unserved_demand_ac_kwh"]
+    rows = [
+        ("PV available", pv_total, [
+            ("Direct PV to load", flows["direct_pv_to_load_ac_kwh"], "#d79419"),
+            ("PV to battery (AC input)", flows["battery_charge_ac_input_kwh"], "#6397b1"),
+            ("Curtailed PV", flows["curtailed_pv_ac_kwh"], "#c9c9c9"),
+        ]),
+        ("Household demand", demand_total, [
+            ("Direct PV", flows["direct_pv_to_load_ac_kwh"], "#d79419"),
+            ("Battery output (AC)", flows["battery_discharge_ac_output_kwh"], "#285c87"),
+            ("Unserved", flows["unserved_demand_ac_kwh"], "#a84646"),
+        ]),
+    ]
+    fig, ax = plt.subplots(figsize=(10, 4.2))
+    for y, (label, total, segments) in enumerate(rows[::-1]):
+        left = 0.0
+        for segment_label, value, color in segments:
+            width = 100.0 * value / total if total else 0.0
+            ax.barh(y, width, left=left, color=color, edgecolor="white", height=.58)
+            if width >= 8.0:
+                ax.text(left + width / 2, y, f"{width:.1f}%",
+                        ha="center", va="center", fontsize=8,
+                        color="white" if color == "#285c87" else "#222222")
+            elif value > 0:
+                ax.annotate(f"{segment_label}: {value:.1f} kWh ({width:.2f}%)",
+                            xy=(left + width / 2, y), xytext=(99, y + .33),
+                            ha="right", va="bottom", fontsize=7,
+                            arrowprops={"arrowstyle": "-", "lw": .6, "color": color})
+            left += width
+    ax.set_xlim(0, 100)
+    ax.set_ylim(-.25, 1.3)
+    ax.set_yticks([0, 1])
+    ax.set_yticklabels([
+        f"Household demand\n{demand_total / 1000:.2f} MWh",
+        f"PV available\n{pv_total / 1000:.2f} MWh",
+    ])
+    ax.set_xlabel("Share of PV generation or household demand [%]")
+    ax.set_title("Where the PV energy goes and how demand is supplied")
+    ax.grid(axis="x", alpha=.2)
+    ax.set_axisbelow(True)
+    legend_handles = [
+        Patch(facecolor="#d79419", label=f"Direct PV to load: {flows['direct_pv_to_load_ac_kwh'] / 1000:.2f} MWh"),
+        Patch(facecolor="#6397b1", label=f"PV to battery (AC): {flows['battery_charge_ac_input_kwh'] / 1000:.2f} MWh"),
+        Patch(facecolor="#c9c9c9", label=f"Curtailed PV: {flows['curtailed_pv_ac_kwh'] / 1000:.2f} MWh"),
+        Patch(facecolor="#285c87", label=f"Battery output to load: {flows['battery_discharge_ac_output_kwh'] / 1000:.2f} MWh"),
+        Patch(facecolor="#a84646", label=f"Unserved demand: {flows['unserved_demand_ac_kwh']:.1f} kWh"),
+    ]
+    fig.subplots_adjust(left=.25, right=.98, bottom=.32, top=.86)
+    fig.legend(handles=legend_handles, loc="lower center", bbox_to_anchor=(.61, .01),
+               ncol=3, fontsize=7.5, frameon=False)
+    for ext in ("png", "pdf"):
+        fig.savefig(output_dir / f"energy_utilisation.{ext}", dpi=220, bbox_inches="tight")
+    plt.close(fig)
+
+    fig, axes = plt.subplots(2, 1, figsize=(10, 6), sharex=True)
+    daily_soc = trace["soc"].resample("D").agg(["min", "median", "max"])
+    axes[0].fill_between(daily_soc.index, 100 * daily_soc["min"], 100 * daily_soc["max"],
+                         color="#6397b1", alpha=.18, label="Daily minimum–maximum")
+    axes[0].plot(daily_soc.index, 100 * daily_soc["median"], color="#285c87", lw=1.0,
+                 label="Daily median")
+    axes[0].axhline(100 * case.soc_min, color="#777777", ls="--", lw=1,
+                    label="Operating SOC limits")
+    axes[0].axhline(100 * case.soc_max, color="#777777", ls="--", lw=1)
+    axes[0].set_ylabel("SOC [%]")
+    axes[0].set_ylim(100 * case.soc_min - 3, 100 * case.soc_max + 3)
+    axes[0].legend(loc="lower right", fontsize="small")
+    initial_capacity_ah = trace["capacity_ah"].iloc[0]
+    axes[1].plot(trace.index, 100 * trace["capacity_ah"] / initial_capacity_ah,
+                 color="#a84646", lw=1.6)
+    axes[1].set_ylabel("Capacity retention [%]")
+    axes[1].set_xlabel("Time (UTC)")
+    axes[1].set_ylim(80, 101)
+    for axis in axes:
+        axis.grid(alpha=.2)
+    fig.suptitle("Five-year battery SOC and modelled capacity-retention trajectory")
     fig.tight_layout()
     for ext in ("png", "pdf"):
-        fig.savefig(output_dir / f"cumulative_energy_accounting.{ext}", dpi=220, bbox_inches="tight")
+        fig.savefig(output_dir / f"capacity_soc_trajectory.{ext}", dpi=220, bbox_inches="tight")
+    plt.close(fig)
+
+    fig, ax = plt.subplots(figsize=(10, 4.8))
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+    ax.axis("off")
+    def node(x, y, width, height, title, detail, color):
+        patch = FancyBboxPatch((x, y), width, height, boxstyle="round,pad=0.012",
+                               facecolor=color, edgecolor="#34495e", linewidth=1.1)
+        ax.add_patch(patch)
+        ax.text(x + width / 2, y + height * .63, title, ha="center", va="center",
+                fontsize=9, weight="bold")
+        ax.text(x + width / 2, y + height * .30, detail, ha="center", va="center",
+                fontsize=7.5)
+
+    def arrow(start, end, label=None, color="#34495e", style="-|>", connection="arc3"):
+        patch = FancyArrowPatch(start, end, arrowstyle=style, mutation_scale=12,
+                                linewidth=1.2, color=color, connectionstyle=connection)
+        ax.add_patch(patch)
+        if label:
+            ax.text((start[0] + end[0]) / 2, (start[1] + end[1]) / 2 + .035,
+                    label, ha="center", va="bottom", fontsize=7, color=color)
+
+    node(.02, .66, .18, .18, "Weather inputs", "PVGIS hourly PV profile", "#edf2f4")
+    node(.27, .66, .18, .18, "PV array", r"$S_{PV} p_{1,t}$", "#fff0c2")
+    node(.53, .66, .19, .18, "AC energy bus", "hourly energy balance", "#e5edf2")
+    node(.80, .66, .18, .18, "Household load", r"$L_t$", "#e8eef8")
+    node(.50, .25, .24, .20, "Battery + converter", r"$E_t, C_t, SOC;\ \eta_c,\eta_d$", "#e2eef2")
+    node(.10, .12, .22, .17, "PV curtailment", "surplus not stored", "#f1f1f1")
+    node(.76, .12, .22, .17, "Unserved demand", "residual load deficit", "#f7e5e5")
+    arrow((.20, .75), (.27, .75))
+    arrow((.45, .75), (.53, .75), "PV power")
+    arrow((.72, .75), (.80, .75), "served load")
+    arrow((.625, .66), (.625, .45), "charge / discharge", style="<->")
+    arrow((.53, .66), (.32, .29), "unused surplus", color="#777777", connection="arc3,rad=.15")
+    arrow((.89, .66), (.87, .29), "unmet portion", color="#a84646")
+    ax.text(.5, .025,
+            "Off-grid hourly energy model; no grid exchange, network dynamics or sub-hourly controls",
+            ha="center", va="center", fontsize=8, style="italic", color="#555555")
+    fig.tight_layout()
+    for ext in ("png", "pdf"):
+        fig.savefig(output_dir / f"system_boundary.{ext}", dpi=220, bbox_inches="tight")
     plt.close(fig)
 
     selected_week = trace.loc[critical_start:critical_end]
@@ -538,6 +701,20 @@ def run(profiles_path, archive_metadata_path, output_dir):
     local_profiles = input_dir / "hourly_profiles.csv"
     shutil.copy2(profiles_path, local_profiles)
     shutil.copy2(archive_metadata_path, input_dir / "archived_reference_metadata.json")
+    source_files = [
+        Path("pv_battery_model.py"), Path("locations.py"),
+        Path("run_revision_study.py"), Path("requirements.txt"),
+        *sorted(Path("tests").glob("*.py")),
+    ]
+    source_dir = output_dir / "source_snapshot"
+    for source_file in source_files:
+        snapshot_file = source_dir / source_file
+        snapshot_file.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source_file, snapshot_file)
+    source_snapshot_hashes = {
+        str(source_file): sha256_file(source_dir / source_file)
+        for source_file in source_files
+    }
 
     run_id = (
         output_dir.name.removeprefix("revision_")
@@ -561,6 +738,11 @@ def run(profiles_path, archive_metadata_path, output_dir):
         "source_sha256": {
             name: sha256_file(name)
             for name in ("pv_battery_model.py", "locations.py", "run_revision_study.py")
+        },
+        "source_snapshot": {
+            "directory": str(source_dir),
+            "sha256": source_snapshot_hashes,
+            "description": "Exact source, test, and dependency-manifest files copied before the run.",
         },
         "profile_input": {
             "archive_path": str(profiles_path),
@@ -631,6 +813,7 @@ def run(profiles_path, archive_metadata_path, output_dir):
     ]
     resizing_tables = []
     resizing_selections = []
+    grid_refinement_rows = []
     fixed_rows = []
 
     def add_fixed_metrics(name, value, scenario_case, scenario_profiles, scenario_table=None):
@@ -663,16 +846,34 @@ def run(profiles_path, archive_metadata_path, output_dir):
                       case, profiles, table)
     for parameter, setting, scenario_case, scenario_profiles in sensitivity_specs:
         print(f"  {parameter}: {setting}", flush=True)
-        scenario_table = evaluate_grid(
+        coarse_table = evaluate_grid(
             scenario_case, scenario_profiles, pv_options, battery_options
+        )
+        scenario_table, coarse_selected, coarse_count = refine_local_grid(
+            coarse_table, scenario_case, scenario_profiles
         )
         scenario_selected = choose_candidate(scenario_table)
         scenario_table.insert(0, "scenario", f"{parameter}={setting}")
         resizing_tables.append(scenario_table)
         selection = scenario_selected.to_dict()
         selection.update({"parameter": parameter, "setting": setting,
-                          "scenario": f"{parameter}={setting}"})
+                          "scenario": f"{parameter}={setting}",
+                          "grid_candidate_count": len(scenario_table)})
         resizing_selections.append(selection)
+        grid_refinement_rows.append({
+            "parameter": parameter,
+            "setting": setting,
+            "coarse_candidate_count": coarse_count,
+            "refined_candidate_count": len(scenario_table),
+            "additional_candidates": len(scenario_table) - coarse_count,
+            "coarse_pv_kwp": float(coarse_selected.pv_kwp),
+            "coarse_battery_ah": float(coarse_selected.requested_pack_ah),
+            "refined_pv_kwp": float(scenario_selected.pv_kwp),
+            "refined_battery_ah": float(scenario_selected.requested_pack_ah),
+            "refined_served_pct": float(scenario_selected.served_pct),
+            "refined_end_soh_pct": float(scenario_selected.end_soh_pct),
+            "refined_cost_eur": float(scenario_selected.cost_eur),
+        })
         add_fixed_metrics(parameter, setting, scenario_case, scenario_profiles, scenario_table)
 
     for efficiency in (0.90, 0.98):
@@ -699,6 +900,52 @@ def run(profiles_path, archive_metadata_path, output_dir):
     )
     pd.DataFrame(resizing_selections).to_csv(
         output_dir / "sizing_sensitivity_selected.csv", index=False
+    )
+    pd.DataFrame(grid_refinement_rows).to_csv(
+        output_dir / "sizing_scenario_grid_refinement.csv", index=False
+    )
+
+    print("Testing fixed-hardware demand shapes and initial stored energy...", flush=True)
+    load_shape_rows = []
+    for shape_name, shape_load in alternative_load_profiles(profiles, case).items():
+        shape_profiles = profiles.copy()
+        shape_profiles["load_kw"] = shape_load
+        annual_totals = shape_load.groupby(shape_load.index.year).sum()
+        if not np.allclose(annual_totals.to_numpy(), case.annual_household_kwh,
+                           rtol=0.0, atol=1e-8):
+            raise AssertionError(f"Demand shape {shape_name} changed annual energy")
+        summary = simulate(case, shape_profiles, selected.pv_kwp,
+                           selected.requested_pack_ah)
+        load_shape_rows.append({
+            "scenario": shape_name,
+            "annual_demand_min_kwh": float(annual_totals.min()),
+            "annual_demand_max_kwh": float(annual_totals.max()),
+            "pv_kwp": float(selected.pv_kwp),
+            "battery_nominal_kwh": float(selected.battery_nominal_kwh),
+            "served_pct": float(summary["served_pct"]),
+            "unserved_kwh": float(summary["unserved_kwh"]),
+            "end_soh_pct": float(summary["end_soh_pct"]),
+        })
+    pd.DataFrame(load_shape_rows).to_csv(
+        output_dir / "demand_shape_fixed_hardware.csv", index=False
+    )
+
+    initial_soc_rows = []
+    for initial_soc in (case.soc_min, 0.50, case.initial_soc, case.soc_max):
+        initial_case = replace(case, initial_soc=initial_soc)
+        summary = simulate(initial_case, profiles, selected.pv_kwp,
+                           selected.requested_pack_ah)
+        initial_soc_rows.append({
+            "initial_soc_pct": 100 * initial_soc,
+            "initial_stored_energy_kwh": initial_soc * selected.battery_nominal_kwh,
+            "pv_kwp": float(selected.pv_kwp),
+            "battery_nominal_kwh": float(selected.battery_nominal_kwh),
+            "served_pct": float(summary["served_pct"]),
+            "unserved_kwh": float(summary["unserved_kwh"]),
+            "end_soh_pct": float(summary["end_soh_pct"]),
+        })
+    pd.DataFrame(initial_soc_rows).to_csv(
+        output_dir / "initial_soc_fixed_hardware.csv", index=False
     )
 
     print("Re-ranking thresholds and illustrative relative costs...", flush=True)
@@ -809,6 +1056,10 @@ def run(profiles_path, archive_metadata_path, output_dir):
             ],
             "boundary_flags": boundary,
             "retention_infeasible_candidates": retention_failures,
+            "capacity_retention_range_pct": [
+                float(table["end_soh_pct"].min()), float(table["end_soh_pct"].max())
+            ],
+            "capacity_retention_constraint_active": retention_failures > 0,
             "selected_design": {
                 "pv_kwp": float(selected.pv_kwp),
                 "battery_nominal_kwh": float(selected.battery_nominal_kwh),
@@ -835,6 +1086,10 @@ def run(profiles_path, archive_metadata_path, output_dir):
             "physical_validation": "not performed",
         },
         "sensitivity_scenarios": [f"{parameter}={setting}" for parameter, setting, _, _ in sensitivity_specs],
+        "additional_fixed_hardware_studies": [
+            "five annual-demand-preserving daily and seasonal load profiles",
+            "initial SOC at lower bound, 50%, reference and upper bound",
+        ],
         "files": sorted(path.name for path in output_dir.iterdir()),
     })
     write_json(output_dir / "run_metadata.json", provenance)

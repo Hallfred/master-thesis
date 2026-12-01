@@ -117,8 +117,16 @@ archived metadata without downloading weather again. It creates a unique
 `revision_<run-id>` directory under the same study path and refuses to overwrite an
 existing run. The directory preserves a copy of the input, baseline reproduction,
 sizing and sensitivity tables, hourly dispatch, reliability and energy-ledger
-summaries, figures, and `run_metadata.json` with source/input hashes and numerical
-checks. The report's completed run ID is recorded in its Appendix.
+summaries, demand-shape and initial-SOC probes, figures, and `run_metadata.json` with
+source/input hashes, dependency versions and numerical checks. The exact model,
+analysis script, tests and dependency manifest are copied into `source_snapshot/`;
+the report's completed run ID is recorded in its Appendix.
+
+To reproduce the exact completed report run rather than create a new run from the
+current checkout, use the archived `source_snapshot/` and the explicit command in
+Appendix A. The report-only critical-week figure is regenerated separately from the
+saved `critical_week_dispatch.csv` by `render_critical_week.py`; it does not rerun or
+modify the simulation.
 
 Python use follows the same workflow:
 
