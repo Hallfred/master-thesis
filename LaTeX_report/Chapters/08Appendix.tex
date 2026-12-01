@@ -1,0 +1,26 @@
+\chapter*{A -- Code, data, and reproduction}
+\phantomsection
+\addcontentsline{toc}{chapter}{\protect\numberline{}A -- Code, data, and reproduction}
+
+\section*{A.1 Code and data availability}
+The Results chapter uses completed run \texttt{20261201T174331Z\_4739d62d}: Madrid, 2019--2023, PVGIS-SARAH3 radiation, ERA5 meteorology and synthetic household demand. The corresponding revision folder under \path{results/madrid_es/2019_2023/} contains the exact source snapshot, hourly input, archived outputs and run metadata. The metadata records the source/input SHA-256 hashes, dependency versions and verification results. The model and dispatch outputs were not changed during this presentation revision.
+
+The source repository is the \href{https://github.com/Hallfred/master-thesis}{project repository}. The exact run snapshot and results remain in the project directory; no fixed release or version tag is cited here.
+
+PVGIS data are free to use; users are asked to acknowledge the European Commission Joint Research Centre's Photovoltaic Geographical Information System. See the \href{https://joint-research-centre.ec.europa.eu/photovoltaic-geographical-information-system-pvgis/general-information/usage-conditions-data-protection_en}{PVGIS usage conditions}. The ERA5-derived profile is distributed with the Copernicus attribution notice: \emph{Contains modified Copernicus Climate Change Service information [2026]. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.} See the \href{https://cds.climate.copernicus.eu/licences/licence-to-use-copernicus-products}{Copernicus Products Licence}.
+
+\section*{A.2 Run record and expected result}
+The completed run contains the hourly input and outputs used for the Results chapter; source hashes and environment versions are in \path{run_metadata.json}. The archived 48-design baseline was reproduced within an absolute tolerance of $10^{-8}$ in stored units. The report-only figures are generated from saved dispatch and sizing outputs by the plotting scripts in the project root and do not change simulation results.
+
+\small
+\noindent
+\begin{tabularx}{\linewidth}{@{}L{4.3cm}Y@{}}
+    \toprule
+    Reference output & Expected value \\
+    \midrule
+    Selected design & 7.25~kWp PV; 19.89~kWh nominal battery; 99.509\% served; 93.164\% modelled retention \\
+    Aggregate result & 68.707~kWh unmet; EUR~15,206 illustrative score \\
+    Search and reproduction & 760 reference designs; archived 48-design metrics reproduced within $10^{-8}$ \\
+    \bottomrule
+\end{tabularx}
+\normalsize

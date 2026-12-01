@@ -1,0 +1,275 @@
+This chapter introduces the physical and modelling concepts relevant to the study. The implemented system is an hourly household PV--battery energy balance, not a network or stability model.
+
+\section{Energy balance and model boundary}
+At a common AC-bus boundary, available PV and battery discharge supply household demand, battery charging, curtailment and conversion losses. Here, $P_{\mathrm{bat,in}}$ and $P_{\mathrm{bat,out}}$ are measured at the battery terminals; $P_{\mathrm{loss}}$ accounts for charge and discharge conversion losses across the AC--battery interface. The load may be separated into served and unserved portions:
+
+\begin{align}
+P_{\mathrm{PV,available}}+P_{\mathrm{bat,out}}+P_{\mathrm{grid,in}}
+&=P_{\mathrm{served}}+P_{\mathrm{bat,in}}+P_{\mathrm{grid,out}}+P_{\mathrm{curt}}+P_{\mathrm{loss}},\\
+P_{\mathrm{load}}&=P_{\mathrm{served}}+P_{\mathrm{unserved}}.
+\end{align}
+
+All terms must refer to consistent electrical boundaries. In the implementation, battery-side charge and discharge energies are mapped to AC-bus energy using the stated efficiencies; $P_{\mathrm{loss}}$ in the boundary equation is this interface difference and must not be subtracted again from already-converted AC-bus flows. For the report's off-grid case, grid exchange is zero; the equations are an accounting identity, not a model of circuit voltage or frequency. Unserved energy and curtailment describe energy adequacy over an interval, not power quality or voltage regulation.
+
+Microgrids combine local generation, storage and loads with coordinated control, and may be grid-connected or islanded depending on their architecture and protection arrangements \cite{DOEMicrogrid,Guerrero2011}. Grid-forming controls, network impedance and sub-second converter behaviour matter to islanded stability, but none is represented in the present simulation \cite{Lin2020}. This distinction bounds the theory relevant to interpreting the results.
+
+%%% Section %%%
+\section{Fundamentals of photovoltaic (PV) systems}
+\label{sec:pv}
+Photovoltaic (PV) systems convert incident solar radiation into electrical energy. Their output depends on the available solar resource, cell temperature, electrical operating point and system configuration. A module's rated power consequently describes performance under reference conditions, whereas actual energy production follows from its operation over time.
+
+\subsection{Principle of photovoltaic conversion}
+In a semiconductor, absorbed photons with sufficient energy can generate electron--hole pairs. The device structure, including the built-in electric field associated with a junction, assists charge separation, while selective contacts allow electrical energy to be delivered to an external circuit. Photons below the relevant band-gap energy are not absorbed through the principal band-to-band process; energy above the band gap is partly lost through thermalisation. Reflection and carrier recombination further reduce conversion efficiency \cite{DOECell}.
+
+A PV cell produces direct current. Cells are interconnected and encapsulated to form a module, and modules are combined into strings and arrays. The array supplies an electrical operating point determined jointly by its current--voltage characteristic and the connected circuit. Illumination alone does not ensure that the cell delivers its maximum available power: both current and voltage matter.
+
+\subsection{Current--voltage and power--voltage characteristics}
+\label{sec:pvcurves}
+The current--voltage (I--V) curve describes the terminal current available at each voltage for specified irradiance and temperature. In this section, current is positive when delivered by the PV device. The short-circuit current $I_{\mathrm{sc}}$ occurs at zero terminal voltage; the open-circuit voltage $V_{\mathrm{oc}}$ occurs at zero terminal current. Both endpoints deliver zero electrical power. Between them,
+
+\begin{equation}
+P(V)=VI(V),\qquad P_{\mathrm{mp}}=V_{\mathrm{mp}}I_{\mathrm{mp}},
+\end{equation}
+
+where the subscript mp denotes the maximum power point (MPP). For a smooth interior maximum,
+
+\begin{equation}
+\left.\frac{\mathrm{d}P}{\mathrm{d}V}\right|_{\mathrm{mp}}
+=I_{\mathrm{mp}}+V_{\mathrm{mp}}\left.\frac{\mathrm{d}I}{\mathrm{d}V}\right|_{\mathrm{mp}}=0.
+\end{equation}
+
+The fill factor describes how closely the I--V curve approaches an ideal rectangular shape:
+
+\begin{equation}
+\mathrm{FF}=\frac{V_{\mathrm{mp}}I_{\mathrm{mp}}}{V_{\mathrm{oc}}I_{\mathrm{sc}}}.
+\end{equation}
+
+It is dimensionless and is distinct from conversion efficiency. A reduction in fill factor can reduce maximum power even if the endpoint current and voltage change little.
+
+The illuminated junction exhibits diode behaviour. Photo-generated current is opposed by internal diode current, while series resistance causes voltage losses and shunt paths allow leakage. These effects explain the rounded knee of the I--V curve and departures from an ideal current source. Their mathematical representation is usually introduced through an equivalent-circuit model; the essential physical point here is that the device has a nonlinear electrical characteristic.
+
+Figure~\ref{fig:pvcurves} is generated from a dimensionless ideal single-diode relation \cite{SandiaSingleDiode}, not measured or cell-specific data. With $v=V/V_{\mathrm{oc}}$, $i=I/I_{\mathrm{sc}}$ and the illustrative parameter $\theta=V_{\mathrm{oc}}/(nV_T)=10$, the plotted current and power are
+
+\begin{equation}
+i(v)=\frac{e^{\theta}-e^{\theta v}}{e^{\theta}-1},\qquad
+p(v)=vi(v),\qquad 0\leq v\leq 1.
+\label{eq:illustrative-iv-shape}
+\end{equation}
+
+The idealisation neglects series and shunt resistance; $\theta$ is selected only to illustrate the characteristic shape and does not represent a particular module.
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=0.94\textwidth]{Figures/pv_curves.pdf}
+\caption{Illustrative normalised ideal single-diode I--V and P--V curves generated by Eq.~\eqref{eq:illustrative-iv-shape}. The marker identifies the maximum power point.}
+\label{fig:pvcurves}
+\end{figure}
+
+Modules are commonly rated at standard test conditions (STC): irradiance of $1000\,\mathrm{W\,m^{-2}}$, cell temperature of $25\,{}^{\circ}\mathrm{C}$ and the AM1.5 global reference spectrum. Rated maximum power is often expressed in watts-peak (Wp) or kilowatts-peak (kWp). The temperature is a cell temperature, not an ambient-air temperature. STC supports comparison between devices, but does not describe an average outdoor operating condition \cite{Dobos2014}.
+
+\subsection{Irradiance, irradiation and environmental inputs}
+Irradiance $G$ is incident radiant power per unit area, measured in $\mathrm{W\,m^{-2}}$. Irradiation $H$ is its time integral. With time in hours,
+
+\begin{equation}
+H=\int_{t_0}^{t_1}G(t)\,\mathrm{d}t
+\end{equation}
+
+has units of $\mathrm{Wh\,m^{-2}}$. Irradiance is therefore an instantaneous or interval-averaged rate; irradiation is an accumulated energy per area. The interval and surface orientation must be specified for either quantity.
+
+Global horizontal irradiance (GHI) comprises diffuse horizontal irradiance (DHI) and the horizontal projection of direct normal irradiance (DNI). For the Sun above the horizon,
+
+\begin{equation}
+G_{\mathrm{GHI}}=G_{\mathrm{DHI}}+G_{\mathrm{DNI}}\cos\theta_z,
+\end{equation}
+
+where $\theta_z$ is the solar zenith angle \cite{SandiaGHI}. A tilted module instead receives plane-of-array (POA) irradiance,
+
+\begin{equation}
+G_{\mathrm{POA}}=G_{\mathrm{beam,POA}}+G_{\mathrm{sky,POA}}+G_{\mathrm{ground,POA}}.
+\end{equation}
+
+The components depend on solar position, array tilt and azimuth, sky conditions and ground reflectance. Horizontal and tilted-plane irradiance are therefore not interchangeable. Effective irradiance describes the irradiance relevant to photo-generation after specified optical or spectral adjustments; its exact definition depends on which corrections have already been applied \cite{SandiaGuide}.
+
+Latitude and season determine solar elevation and daylight duration, while clouds and atmospheric conditions produce shorter-term variation. Terrain and nearby objects affect horizon shading. Snow and soiling can block light; ground snow can also increase reflected radiation reaching uncovered modules. Spectral composition and angle of incidence affect how much incident radiation is converted. For bifacial modules, rear-side irradiance also contributes, so the front-side irradiance alone is insufficient.
+
+Ambient temperature and wind speed help determine module temperature through heat exchange. These variables should be distinguished from irradiance, which describes the radiative input. Measurements, satellite estimates and reanalysis products may differ in spatial and temporal resolution. Timestamp conventions and the distinction between interval averages and accumulated quantities matter when converting environmental data into an energy estimate. Annual irradiation alone cannot describe the timing or variability of PV production.
+
+\subsection{Effects of irradiance and temperature}
+At fixed temperature, photo-generated current and short-circuit current increase approximately in proportion to irradiance. Open-circuit voltage varies more weakly and approximately logarithmically with irradiance in an idealized diode description. Maximum power generally rises with irradiance, but conversion efficiency is not exactly constant, particularly at low irradiance where leakage and other non-ideal effects become significant.
+
+For conventional crystalline-silicon modules, increasing cell temperature generally causes a small increase in short-circuit current and a larger relative decrease in voltage, resulting in lower maximum power. A first-order expression captures the principal relationship:
+
+\begin{equation}
+P_{\mathrm{mp}}\approx P_{\mathrm{STC}}
+\frac{G_{\mathrm{eff}}}{G_{\mathrm{ref}}}
+\left[1+\gamma_P(T_c-T_{\mathrm{ref}})\right],
+\label{eq:pvpower}
+\end{equation}
+
+where $P_{\mathrm{STC}}$ is rated direct-current (DC) power, $G_{\mathrm{ref}}=1000\,\mathrm{W\,m^{-2}}$, $T_{\mathrm{ref}}=25\,{}^{\circ}\mathrm{C}$, and $\gamma_P$ is the relative power-temperature coefficient in $\mathrm{K^{-1}}$. Temperature differences have the same numerical value in kelvin and degrees Celsius. A datasheet coefficient in percent per degree must be divided by 100 before use. For conventional crystalline silicon, $\gamma_P$ is negative. Equation~\eqref{eq:pvpower} is a local engineering approximation, not an exact law at all irradiances and temperatures \cite{Dobos2014}.
+
+Cell temperature $T_c$ commonly exceeds ambient temperature under illumination because much of the absorbed radiation becomes heat. Wind, mounting clearance and the module's construction affect cooling \cite{SandiaTemperature}.
+
+\subsection{Conversion efficiency and losses}
+PV conversion efficiency relates maximum electrical output to incident POA irradiance over a stated module area. System losses may additionally include reflection, soiling, shading, mismatch, wiring and power conversion. Loss factors must use a clear boundary and must not count the same temperature or optical effect twice. In this study PVGIS provides reference-system output with its system-loss setting; the model applies the installed kWp scaling but does not add a separate module or inverter efficiency model.
+
+\subsection{Energy yield and temporal resolution}
+Electrical energy over a stated boundary and period is
+
+\[E_{\mathrm{PV}}\approx\sum_tP_{\mathrm{PV},t}\Delta t,\qquad
+Y_{\mathrm{spec}}=\frac{E_{\mathrm{PV}}}{S_{\mathrm{PV}}}.\]
+
+With power in kW and interval duration in hours, energy is in kWh and specific yield is in kWh/kWp. A peak-power rating is not an energy yield; weather sequence, system losses and the measurement boundary also matter. The hourly time series used here resolves seasonal and day-to-day energy balance, but not second-scale cloud ramps or transient converter response.
+
+%%% Section %%%
+
+
+%%% Section %%%
+\section{Fundamentals of battery energy storage systems}
+\label{sec:batteries}
+A battery stores energy chemically and exchanges it with an external circuit through electrochemical reactions. Primary batteries are intended for a single discharge, whereas secondary batteries can be recharged by reversing the principal reactions. Lithium-ion batteries are secondary batteries in which lithium ions move between two electrodes during normal operation. Their behaviour is determined by the electrode materials, electrolyte, cell construction and operating conditions. Understanding a battery therefore requires distinguishing its instantaneous charge state from its energy capacity, power capability and progressive ageing.
+
+\subsection{Operating principle and cell components}
+A conventional lithium-ion cell contains a negative electrode, a positive electrode, an electrolyte, a separator and metallic current collectors. The active materials store lithium, while the electrolyte transports ions between the electrodes. The porous separator permits ionic transport but prevents direct electronic contact between the electrodes. Electrons instead travel through the external circuit. In common graphite-based cells, discharge transfers lithium from the negative electrode to the positive electrode; charging reverses this transfer. Intercalation describes the insertion of lithium into a host structure without completely replacing that structure. It is the principal storage mechanism in graphite and many conventional positive-electrode materials \cite{Deng2015}.
+
+The terms \emph{anode} and \emph{cathode} strictly denote the electrodes at which oxidation and reduction occur, respectively. These roles reverse between charging and discharging. Battery literature nevertheless often uses anode for the negative electrode and cathode for the positive electrode, following the discharge convention. The terms negative and positive electrode are used here to avoid ambiguity.
+
+The difference between the equilibrium electrode potentials gives the equilibrium cell voltage. Terminal voltage under load also reflects losses associated with ionic and electronic conduction, charge-transfer reactions and concentration gradients. These departures from equilibrium are collectively described as polarisation. Consequently, terminal voltage depends on current and recent operating history as well as the amount of charge remaining. An open-circuit voltage measured after sufficient relaxation approximates equilibrium more closely than a voltage measured immediately after interrupting current.
+
+Lithium-ion denotes a family of chemistries. Lithium iron phosphate (LFP) and lithium nickel manganese cobalt oxide (NMC) are examples of positive-electrode materials; graphite is a common negative-electrode material. LFP generally offers favourable thermal stability and a relatively flat voltage plateau, while NMC formulations can offer higher specific energy. These are broad tendencies rather than fixed rankings: electrode loading, cell design, temperature and the permitted operating window affect the resulting performance \cite{BatteryHandbook}.
+
+\subsection{Capacity, energy, and power}
+\label{sec:battery_quantities}
+Charge capacity is the amount of electric charge that can be delivered between specified end conditions. It is commonly expressed in ampere-hours (Ah), with $1\,\mathrm{Ah}=3600\,\mathrm{C}$. Rated capacity is measured under stated conditions, including temperature, discharge rate and voltage cut-offs. It is therefore not a guarantee of the charge accessible under every operating condition.
+
+Throughout this section, battery current $I$ is positive during discharge and negative during charge, while terminal voltage $V$ is positive. For a discharge interval $[t_0,t_1]$, with time measured in seconds,
+
+\begin{equation}
+Q_{\mathrm{dis}}=\frac{1}{3600}\int_{t_0}^{t_1} I(t)\,\mathrm{d}t,
+\qquad
+E_{\mathrm{dis}}=\frac{1}{3600}\int_{t_0}^{t_1}V(t)I(t)\,\mathrm{d}t.
+\label{eq:charge_energy}
+\end{equation}
+
+Here $Q_{\mathrm{dis}}$ is in Ah and $E_{\mathrm{dis}}$ is in Wh when current is in amperes and voltage in volts. Instantaneous terminal power is
+
+\begin{equation}
+P(t)=V(t)I(t),
+\end{equation}
+
+in watts. Positive power thus denotes delivery from the battery. Power describes a rate of energy transfer, whereas energy describes the amount transferred over time.
+
+A nominal energy estimate is $E_{\mathrm{nom}}\approx V_{\mathrm{nom}}Q_{\mathrm{rated}}$, where nominal voltage is a representative value rather than a constant operating voltage. Exact discharge energy depends on the voltage trajectory in Eq.~\eqref{eq:charge_energy}. A battery can therefore have sufficient energy for a sustained demand but insufficient power capability for a short peak. The ratio of usable energy in kWh to discharge power in kW gives an approximate duration in hours, provided losses and operating limits are treated consistently. Specific energy and volumetric energy density express energy per unit mass and volume, respectively; they should not be confused with charge capacity.
+
+\subsection{C-rate and power capability}
+C-rate expresses current relative to a reference capacity. If the numerical C-rate is $r_C$, then
+
+\begin{equation}
+|I|=r_C\,\frac{Q_{\mathrm{rated}}}{1\,\mathrm{h}}.
+\label{eq:crate}
+\end{equation}
+
+For a $100\,\mathrm{Ah}$ cell, $0.5\mathrm{C}$ corresponds to $50\,\mathrm{A}$. The nominal discharge duration is two hours, but actual duration depends on voltage cut-offs, temperature and capacity loss. A C-rate based on the original rated capacity differs from one based on the present measured capacity of an aged cell; the reference must therefore be stated. C-rate is a current-based quantity, so constant-power operation does not imply a constant C-rate when voltage changes.
+
+\subsection{State of charge}
+\label{sec:soc}
+State of charge (SOC) describes the remaining charge relative to a defined capacity reference. Writing SOC as a fraction,
+
+\begin{equation}
+z=\mathrm{SOC}=\frac{Q_{\mathrm{remaining}}}{Q_{\mathrm{ref}}},\qquad 0\leq z\leq 1.
+\end{equation}
+
+The full and empty reference states must be specified. These are practical electrochemical limits, not complete removal of all lithium from an electrode. $Q_{\mathrm{ref}}$ may denote rated capacity or a measured present capacity, provided the convention is consistent. An operational restriction, such as using only a middle SOC range, does not itself redefine the underlying SOC scale.
+
+Over an interval in which the capacity reference is constant, neglecting parasitic reactions and self-discharge, charge conservation gives
+
+\begin{equation}
+z(t)=z(t_0)-\frac{1}{3600Q_{\mathrm{ref}}}\int_{t_0}^{t}I(\tau)\,\mathrm{d}\tau,
+\label{eq:coulomb_counting}
+\end{equation}
+
+for time in seconds and $Q_{\mathrm{ref}}$ in Ah. This is the basis of coulomb counting. Current-sensor offsets and uncertainty in initial SOC accumulate into estimation error. Voltage measurements can supply additional information, but polarization, relaxation and hysteresis complicate the relationship between voltage and SOC. A flat voltage plateau also makes small voltage errors correspond to substantial SOC uncertainty.
+
+\subsection{Depth of discharge}
+Depth of discharge (DOD), measured from the same full-charge reference, is $\mathrm{DOD}=1-z$. For a partial cycle, the cycle depth is instead the difference between its upper and lower SOC values. With a fixed capacity reference, the charge available across an allowed window is
+
+\begin{equation}
+Q_{\mathrm{window}}=Q_{\mathrm{ref}}(z_{\max}-z_{\min}).
+\end{equation}
+
+The corresponding usable energy is not generally the same fraction of nominal energy because voltage varies. Even in a quasi-equilibrium description,
+
+\begin{equation}
+E_{\mathrm{window,eq}}=Q_{\mathrm{ref}}\int_{z_{\min}}^{z_{\max}}U_{\mathrm{eq}}(z)\,\mathrm{d}z,
+\end{equation}
+
+in Wh for capacity in Ah and equilibrium voltage $U_{\mathrm{eq}}$ in volts. Under load, polarization and early voltage cut-off further affect recoverable energy. Charge-based SOC and a normalised stored-energy quantity are therefore distinct.
+
+\subsection{State of health}
+State of health (SOH) characterises ageing relative to a reference state. A capacity-based definition is
+
+\begin{equation}
+\mathrm{SOH}_{Q}=\frac{Q_{\max,\mathrm{present}}}{Q_{\max,\mathrm{beginning\ of\ life}}},
+\end{equation}
+
+with both capacities measured using comparable test conditions. Resistance growth or loss of power capability provides complementary information. A single capacity-based SOH value cannot fully describe a cell's condition, and an end-of-life threshold is application dependent rather than a universal physical boundary.
+
+\subsection{Operating conditions and efficiency}
+Terminal voltage under load differs from relaxed open-circuit voltage because of resistance, reaction overpotential and concentration gradients. Temperature, current and SOC can therefore affect accessible power and energy; fast charging can also promote lithium plating in graphite-based cells under adverse conditions \cite{Tomaszewska2019}. Ambient temperature is not the same as the cell's internal temperature.
+
+Efficiency depends on the measurement boundary. Coulombic efficiency compares charge, while energy efficiency compares electrical energy; system efficiency additionally includes converters, wiring and auxiliaries. The sizing model applies converter-only charge and discharge efficiencies at the AC-bus/battery boundary and does not resolve electrochemical heat or internal cell losses \cite{Hesse2017}.
+
+\subsection{Battery ageing and degradation}
+Calendar ageing occurs with elapsed time, while cycle ageing is associated with repeated charge/discharge operation. Both are affected by temperature and SOC; cycle degradation can also depend on current and depth of discharge. Growth of the solid electrolyte interphase consumes cyclable lithium, while other mechanisms can reduce active material or increase impedance \cite{Vetter2005}. Capacity fade and resistance growth are distinct: a capacity-only state of health does not describe all power capability. Experiments show that calendar fade can vary nonlinearly with SOC and cell design \cite{Keil2016}. Consequently, results from a simple empirical law depend on its coefficients and cannot be transferred to a different cell without validation.
+
+\subsection{Cells, modules and packs}
+For an ideal arrangement of identical, equally loaded cells, with $N_s$ cells in series per string and $N_p$ parallel strings,
+
+\begin{equation}
+V_{\mathrm{pack}}=N_sV_{\mathrm{cell}},\quad
+Q_{\mathrm{pack}}=N_pQ_{\mathrm{cell}},\quad
+I_{\mathrm{pack}}=N_pI_{\mathrm{cell}}.
+\end{equation}
+
+The battery-management system monitors voltage, current and temperature and enforces cell limits. The present pack model assumes balanced cells and rounds requested capacity upward to a whole parallel string; it does not simulate cell imbalance or protection controls \cite{Hesse2017}.
+
+%%% Section %%%
+\section{Energy management and dispatch}
+\label{sec:ems}
+An energy-management strategy allocates PV generation and battery energy over time to meet demand while respecting storage limits. The objectives can conflict: reducing unmet load, increasing PV self-consumption, limiting curtailment and reducing cost need not select the same hardware or dispatch.
+
+Rule-based strategies use a transparent priority order based on current conditions. Forecast-based optimisation, including model-predictive control (MPC), chooses a sequence of actions over a finite horizon and depends on forecast quality and model accuracy. Literature comparisons therefore consider sizing and operation together, rather than assuming battery capacity is independent of dispatch \cite{ZhangReview2024,ZhangSweden2017}. The reported sizing analysis uses rule-based dispatch.
+
+Hourly energy scheduling is distinct from fast converter control. A storage system may shift energy between hours, but an hourly schedule does not establish that voltage or frequency remains stable during rapid disturbances \cite{Lin2020}.
+
+
+%%% Section %%%
+\section{Model fidelity and limits of inference}
+\label{sec:modelling}
+Model detail should match the question. A time-series energy model can compare weather-driven generation, load coverage, storage use and capacity assumptions over seasons. It does not resolve sub-hourly transients, voltage drops, converter control or internal electrochemistry. Those questions require dynamic network, equivalent-circuit or electrochemical models and their own parameterisation and validation.
+
+The present sizing model combines PVGIS output, a synthetic load, a common-bus energy balance and an empirical fade law. It is suitable for demonstrating a reproducible candidate comparison under stated assumptions; it cannot establish real household service reliability, market cost, measured battery lifetime or electrical stability. A more complex model is not automatically more accurate if its parameters are unknown or unconverged.
+
+The repository includes an optional Doyle--Fuller--Newman (DFN) cell model. DFN formulations resolve coupled transport and reaction behaviour through the cell and can be extended with thermal or degradation submodels, but require cell-specific parameters and numerical convergence checks \cite{Doyle1993,Sulzer2021}. These models address different questions from the hourly pack energy balance; implementation status is summarised in the Methodology.
+
+Verification asks whether the numerical implementation satisfies its equations and constraints; validation compares predictions with measurements or a trusted independent model at a compatible boundary. Energy conservation and SOC-bound tests provide verification only. Inputs, synthetic demand, PV losses, converter efficiencies and ageing/cost coefficients remain sources of scenario dependence \cite{ZhangReview2024,Weng2024}.
+
+\section{Comparison with relevant literature}
+\label{sec:case_studies}
+The studies below are compared by method, reported result and transferability to the present household case. Their numerical recommendations are specific to their system boundaries, cells, climates and objectives.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Selected literature on PV--battery sizing and model fidelity.}
+    \label{tab:literature-comparison}
+    \small
+    \begin{tabularx}{\linewidth}{@{}L{2.5cm}YY@{}}
+        \toprule
+        Study & Approach and reported finding & Relevance and transferability limit \\
+        \midrule
+        Zhang et al. (2024) \cite{ZhangReview2024} & Review of grid-connected PV--battery sizing, operational strategies, models and evaluation metrics; reported comparisons depend on objectives, tariffs, modelling choices and time resolution. & Supports treating sizing criteria and dispatch as coupled choices; the review does not supply an optimum transferable to this off-grid household case. \\
+        Zhang et al. (2017) \cite{ZhangSweden2017} & Swedish grid-connected building case comparing conventional, dynamic-price and hybrid rule-based strategies. The hybrid strategy performs best against the study's economic and self-sufficiency objectives; conventional control raises self-sufficiency but is not profitable, while price shifting adds little under the small price variation studied. & Shows that preferred storage depends on strategy and objective. Its grid connection, tariff, demand and climate differ, so neither its strategy ranking nor selected capacity transfers directly. \\
+        Weng et al. (2024) \cite{Weng2024} & PV and electrochemical battery models with residential-load uncertainty; the study recommends 6, 8 and 10~kWh for 100, 80 and 70\% SOC charge limits in its case. Traditional and electrochemical models give similar energy flows but different degradation detail. & Illustrates why energy-flow agreement does not validate lifetime. Its cell, load, controls and sizing assumptions do not calibrate the empirical fade law used here. \\
+        \bottomrule
+    \end{tabularx}
+\end{table}

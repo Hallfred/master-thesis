@@ -1,0 +1,19 @@
+
+
+\section{Motivation}
+
+Photovoltaic generation varies with weather and time of day, while household electricity demand follows a different profile. A battery can shift some PV energy from periods of surplus to periods of deficit, but the outcome depends on the PV rating, battery capacity, operating limits and dispatch strategy considered together. Capacity selection and operation are therefore commonly studied as coupled decisions in PV--battery systems \cite{ZhangReview2024,Weng2024}.
+
+Before drawing broad conclusions about battery designs across climates, a reproducible modelling workflow is needed to connect environmental inputs, demand, dispatch and sizing decisions. A first-pass simulation can make these relationships explicit and reveal how the tested design options perform under stated assumptions. Its results should be interpreted as scenario-dependent model outputs, rather than as validated predictions for a particular household or installation.
+
+\section{Project description}
+
+The overall master's project, \emph{Smarter Solar: Build the Next Generation of Adaptive Battery System}, is intended to investigate how lithium-ion storage for solar applications can be designed and assessed under varying environmental and operating conditions. The preparatory report is a separate, narrower piece of work: it develops a Python workflow and demonstrates hourly PV--battery sizing for one household-demand and weather scenario. Broader climate comparisons, calibrated lifetime analysis and data-driven methods remain potential thesis extensions rather than results of this report.
+
+The report's scope is the five-year Madrid reference case: PV production from historical weather, a synthetic annual demand of 2,800~kWh, rule-based dispatch, an empirical capacity-fade model and a finite PV--battery sizing grid. Machine learning and electrochemical cell simulation are not evaluated here.
+
+\section{Aim and research question}
+\label{sec:study_aim}
+This preparatory report investigates how photovoltaic and battery storage capacities influence demand adequacy, capacity retention and system cost in an off-grid household energy system, and how sensitive the resulting sizing decisions are to modelling assumptions. Its research question is: \emph{How do photovoltaic and battery storage capacities influence demand adequacy, capacity retention and system cost in an off-grid household energy system, and how sensitive are the resulting sizing decisions to the underlying modelling assumptions?}
+
+The report also examines whether demand timing and initial stored energy affect the selected design's fixed-hardware service, and refines each resizing sensitivity around its own candidate. The selected configuration is interpreted only within this model, tested grid and assumed objective; it is a starting point for the separate thesis, not a general design recommendation.

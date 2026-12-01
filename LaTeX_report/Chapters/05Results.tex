@@ -1,0 +1,320 @@
+
+
+
+\section{Numerical verification}
+The archived 48-design Madrid result was regenerated from its saved hourly input profile before extending the search. The selected 8~kWp/400~Ah design reproduces the archived service, capacity-retention, curtailment and cost values within an absolute tolerance of \(10^{-8}\) in each metric's reported units. Eleven automated tests pass, covering dispatch limits and edge cases, time-index handling, seeded demand, energy accounting, local grid refinement and demand-shape normalisation. These checks verify implementation consistency, not agreement with measured PV, demand or battery data.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Numerical verification results and scope of each maximum.}
+    \label{tab:numerical-verification}
+    \small
+    \begin{tabularx}{\linewidth}{@{}Y r@{}}
+        \toprule
+        Check & Observed value \\
+        \midrule
+        Maximum absolute hourly AC-bus balance residual, selected design & \(8.88\times10^{-16}\)~kWh \\
+        Maximum absolute hourly battery-energy balance residual, selected design & \(8.88\times10^{-16}\)~kWh \\
+        Lower SOC-bound violation, all 760 candidates & \(5.55\times10^{-17}\) \\
+        Upper SOC-bound violation, all 760 candidates & \(1.11\times10^{-16}\) \\
+        Final capacity retention range, all 760 candidates & 88.796--94.056\% \\
+        Candidates below the 80\% retention criterion & 0 \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\section{Expanded sizing sweep}
+The five-year Madrid case was evaluated on 760 configurations: 19 PV ratings between 3 and 15~kWp, including 0.25~kWp refinements around the initial best point, and 40 requested battery capacities from 25 to 1000~Ah. The selected point is inside the tested range, not on its size boundaries. The archived and expanded selections are compared in Table~\ref{tab:design-comparison}. The revised least-cost feasible design is \(7.25~\mathrm{kWp}\) with a 425~Ah pack (\(19.89~\mathrm{kWh}\) nominal); its 13-series/85-parallel configuration has \(11.934~\mathrm{kWh}\) inside the 20--80\% SOC window. Because every candidate retains at least 88.796\% capacity, the stated 80\% retention floor excludes none of the reference-grid designs; the selection is governed by the service criterion and illustrative score.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Archived baseline and expanded-grid least-cost feasible designs under the reference cost coefficients.}
+    \label{tab:design-comparison}
+    \small
+    \begin{tabularx}{\linewidth}{@{}Y r r@{}}
+        \toprule
+        Metric & \shortstack{Archived\\48 designs} & \shortstack{Expanded\\760 designs} \\
+        \cmidrule(lr){2-2}\cmidrule(lr){3-3}
+        \midrule
+        PV rating [kWp] & 8.00 & 7.25 \\
+        Battery nominal energy [kWh] & 18.72 & 19.89 \\
+        Requested pack capacity [Ah] & 400 & 425 \\
+        Aggregate demand served [\%] & 99.5742 & 99.5092 \\
+        Final capacity retention [\%] & 93.0859 & 93.1636 \\
+        Unserved demand [kWh] & 59.615 & 68.707 \\
+        Illustrative score [EUR] & 15,488 & 15,206 \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+The revised design costs \(\mathrm{EUR}\,282\) less under the illustrative cost function, but its aggregate service is lower by 0.0649 percentage points. It clears the 99.5\% threshold by only 0.0092 percentage points: against the 70.000~kWh maximum unmet energy allowed for 14,000~kWh of demand, the simulated 68.707~kWh leaves a margin of just 1.293~kWh. Figure~\ref{fig:revision-frontier} shows the cost--service trade-off and the archived point.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.95\textwidth]{Figures/results_revision_cost_service.pdf}
+    \caption{Aggregate demand served and illustrative cost for all revised candidates, with the non-dominated frontier, selected point, archived design and a magnified view near the service threshold.}
+    \label{fig:revision-frontier}
+\end{figure}
+
+Table~\ref{tab:representative-designs} shows that different combinations trade PV, storage and cost. A larger battery at the same 7.25~kWp PV rating serves all modelled demand over this particular five-year sequence, but costs substantially more. The cheapest point in the full grid is not feasible because of its low service result.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Representative tested designs. The low-cost point is shown as an infeasible reference, not as a recommendation.}
+    \label{tab:representative-designs}
+    \small
+    \begin{tabularx}{\linewidth}{@{}Y r r r r r r@{}}
+        \toprule
+        Design & PV [kWp] & \shortstack{Battery\\kWh} & Served [\%] & Retention [\%] & Score [EUR] & Feasible \\
+        \midrule
+        Lowest-cost tested & 3.00 & 1.17 & 46.152 & 88.796 & 3,468 & No \\
+        PV-heavy feasible & 15.00 & 11.70 & 99.641 & 92.263 & 19,680 & Yes \\
+        Battery-heavy feasible & 5.00 & 46.80 & 99.813 & 93.993 & 23,720 & Yes \\
+        Least-cost full-service & 7.25 & 42.12 & 100.000 & 93.948 & 24,098 & Yes \\
+        Selected least-cost feasible & 7.25 & 19.89 & 99.509 & 93.164 & 15,206 & Yes \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\section{Reliability by year and month}
+The selected design's aggregate result conceals periods of lower demand coverage. Annual demand is normalised to 2,800~kWh; service falls below 99.5\% in 2021 and 2022. An unserved interval is counted when its unmet energy exceeds 0.001~Wh, including intervals that are only partly unmet. Table~\ref{tab:annual-results} reports the yearly values directly from the hourly dispatch.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Annual PV generation and service for the selected design.}
+    \label{tab:annual-results}
+    \small
+    \begin{tabularx}{\linewidth}{@{}Y r r r r@{}}
+        \toprule
+        Year & PV [MWh] & Unserved [kWh] & Served [\%] & Unserved hours [h] \\
+        \midrule
+        2019 & 12.086 & 6.642 & 99.763 & 24 \\
+        2020 & 11.095 & 5.842 & 99.791 & 19 \\
+        2021 & 11.493 & 22.927 & 99.181 & 69 \\
+        2022 & 11.313 & 21.688 & 99.225 & 66 \\
+        2023 & 11.964 & 11.609 & 99.585 & 39 \\
+        \midrule
+        Total & 57.950 & 68.707 & 99.509 & 217 \\
+        \bottomrule
+    \end{tabularx}
+    \par\smallskip
+    {\footnotesize Annual entries are rounded independently; the total service fraction uses unrounded values.}
+\end{table}
+
+The worst month is December 2022: 13.714~kWh unserved from 261.347~kWh of demand, or 94.753\% monthly service. Across the full period, 217 hourly intervals contain unmet energy, grouped into contiguous events; the longest lasts 17~hours. These are energy-shortfall intervals, not a claim that the household was fully without power for each whole interval.
+
+\section{Energy accounting and operating limits}
+The system generates 57.950~MWh against 14.000~MWh of demand, yet curtails 43.149~MWh while leaving 68.707~kWh unserved. This corresponds to a mean PV specific yield of approximately 1,599~kWh/kWp per year over the five-year sequence. Of available PV, 10.1\% serves load directly, 15.4\% enters the battery at the AC boundary and 74.5\% is curtailed. Demand is supplied 41.9\% directly by PV and 57.6\% by battery output, with 0.49\% unserved. The simultaneous surplus and shortfall reflect hourly timing and finite storage, not a contradiction in the energy balance. Table~\ref{tab:energy-ledger} separates flows at the AC bus from battery-side state changes; rows at different boundaries must not be added together.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Cumulative energy ledger for the selected design over 2019--2023.}
+    \label{tab:energy-ledger}
+    \small
+    \begin{tabularx}{\linewidth}{@{}Y r@{}}
+        \toprule
+        Flow or state quantity & Energy [kWh] \\
+        \midrule
+        \multicolumn{2}{@{}l}{\textbf{PV allocation at the AC bus}} \\
+        Available PV generation & 57,950.354 \\
+        Direct PV to household load & 5,865.981 \\
+        Battery charging input & 8,935.590 \\
+        Curtailed PV & 43,148.783 \\
+        \addlinespace
+        \multicolumn{2}{@{}l}{\textbf{Household demand supply}} \\
+        Total household demand & 14,000.000 \\
+        Direct PV to household load & 5,865.981 \\
+        Battery discharge delivered at AC bus & 8,065.312 \\
+        Demand delivered & 13,931.293 \\
+        Unserved household demand & 68.707 \\
+        \addlinespace
+        \multicolumn{2}{@{}l}{\textbf{Battery-side state accounting}} \\
+        Battery-side charge stored & 8,488.811 \\
+        Battery-side discharge removed & 8,489.802 \\
+        Capacity-fade state adjustment & 0.368 \\
+        Initial / final stored energy & 12.929 / 11.569 \\
+        Net stored-energy change & $-1.360$ \\
+        \addlinespace
+        \multicolumn{2}{@{}l}{\textbf{Conversion losses}} \\
+        Losses at the stated battery interface & 871.270 \\
+        \bottomrule
+    \end{tabularx}
+    \par\smallskip
+    {\footnotesize Direct PV is intentionally shown in both the generation-allocation and household-supply views. The fade adjustment is a modelled state correction, not an AC-bus energy flow; quantities at different boundaries must not be summed indiscriminately.}
+\end{table}
+
+All 217 unserved intervals are classified as limited by available battery energy at the lower SOC bound; none is classified as transfer-power limited. Figure~\ref{fig:critical-week} shows the worst rolling 168-hour period, 7 December 2022 at 08:00 to 14 December at 07:00 (UTC), when the selected design has 12.979~kWh unserved. A 42.12~kWh battery at the same PV rating reports 100.000\% aggregate service to numerical precision at an illustrative score of EUR~24,098 rather than EUR~15,206.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.95\textwidth]{Figures/results_revision_energy_utilisation.pdf}
+    \caption{PV generation allocation and household-demand supply, normalised separately to each total. Legend entries report absolute energy; the small unserved share is annotated.}
+    \label{fig:energy-accounting}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.95\textwidth]{Figures/results_revision_critical_week.pdf}
+    \caption{PV, household demand, SOC and unmet energy during 7--14 December 2022, comparing the selected 19.89~kWh battery with a 42.12~kWh battery at the same PV rating. The 168 hourly values are shown in UTC.}
+    \label{fig:critical-week}
+\end{figure}
+
+\section{Battery utilisation, SOC and capacity fade}
+The empirical model assigns 5.343 percentage points of capacity fade to its calendar term and 1.493 points to its temperature-weighted cycle term, yielding 93.164\% modelled capacity retention. The selected pack undergoes 426.84 unweighted discharge equivalent full cycles and 213.32 temperature-weighted equivalent cycles; neither is a count of individually identified physical cycles. Seasonal SOC statistics are shown in Table~\ref{tab:seasonal-soc}; a value near a bound is within 0.001 of the fractional SOC limit.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Seasonal SOC statistics for the selected design.}
+    \label{tab:seasonal-soc}
+    \small
+    \begin{tabularx}{\linewidth}{@{}Y r r r r r@{}}
+        \toprule
+        Season & Mean SOC [\%] & \shortstack{Near lower\\h} & \shortstack{Near upper\\h} & Hours [h] & Near either [\%] \\
+        \midrule
+        Winter & 62.78 & 170 & 2,372 & 10,824 & 23.48 \\
+        Spring & 70.86 & 4 & 3,713 & 11,035 & 33.68 \\
+        Summer & 74.14 & 0 & 4,363 & 11,040 & 39.52 \\
+        Autumn & 67.28 & 49 & 2,973 & 10,925 & 27.66 \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+SOC is higher in summer (mean 74.14\%) than in winter (62.78\%). The battery is near its upper limit during 4,363 summer hours versus 2,372 winter hours; it reaches the lower-limit neighbourhood for 170 winter hours and none in summer. This seasonal state pattern occurs alongside summer curtailment and winter shortfall, rather than indicating a uniformly full or empty battery.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.96\textwidth]{Figures/results_revision_capacity_soc.pdf}
+    \caption{Five-year battery trajectory for the selected design. The upper panel shows daily SOC minima, medians and maxima; the lower panel shows hourly modelled capacity retention.}
+    \label{fig:capacity-soc-trajectory}
+\end{figure}
+
+\section{Sensitivity analysis}
+Table~\ref{tab:sensitivity-summary} compares aggregate-service ranges for one-at-a-time fixed-hardware tests, including the reference case in each family. These deterministic spans are not uncertainty intervals or universal importance rankings. Table~\ref{tab:ageing-sensitivity} isolates the assumed fade coefficients at fixed hardware.
+
+\begin{table}[htbp]
+    \centering
+    \small
+    \caption{Aggregate-service variation across fixed-hardware sensitivity cases.}
+    \label{tab:sensitivity-summary}
+    \begin{tabularx}{\linewidth}{@{}L{2.8cm}Y r r@{}}
+        \toprule
+        Assumption & Tested settings & \shortstack{Served\\range [\%]} & Span [pp] \\
+        \midrule
+        Annual demand & 2,100--3,500~kWh/year & 98.289--99.938 & 1.649 \\
+        SOC window & 30--70\% to 10--90\% & 98.500--99.849 & 1.350 \\
+        Seasonal demand & Winter- to summer-weighted & 98.616--99.792 & 1.176 \\
+        Converter efficiency & 0.90--0.98 & 99.288--99.623 & 0.335 \\
+        Ageing coefficients & Disabled and varied coefficients & 99.470--99.594 & 0.124 \\
+        Random seed & 1, 42 and reference 67 & 99.5092--99.6435 & 0.1343 \\
+        Initial stored energy & Initial SOC 20--80\% & 99.492--99.509 & 0.017 \\
+        \bottomrule
+    \end{tabularx}
+    \par\smallskip
+    {\footnotesize All cases use the selected 7.25~kWp/19.89~kWh hardware. The seed span is 0.134289 percentage points from unrounded outputs; the table shows 0.1343.}
+\end{table}
+
+\begin{table}[htbp]
+    \centering
+    \caption{Fixed-hardware sensitivity to empirical ageing assumptions.}
+    \label{tab:ageing-sensitivity}
+    \small
+    \begin{tabularx}{\linewidth}{@{}Y r r r@{}}
+        \toprule
+        Setting & Served [\%] & End SOH [\%] & Unserved [kWh] \\
+        \midrule
+        Reference: $k_{\mathrm{cal}}=0.030$, $k_{\mathrm{cyc}}=0.000070$ & 99.509 & 93.164 & 68.707 \\
+        Ageing disabled & 99.594 & 100.000 & 56.803 \\
+        $k_{\mathrm{cal}}=0.015$ & 99.546 & 95.835 & 63.532 \\
+        $k_{\mathrm{cal}}=0.045$ & 99.470 & 90.493 & 74.160 \\
+        $k_{\mathrm{cyc}}=0.000035$ & 99.518 & 93.910 & 67.534 \\
+        $k_{\mathrm{cyc}}=0.000105$ & 99.501 & 92.417 & 69.880 \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+Each resizing scenario was searched over the reference 760-point grid and then locally refined around its own candidate. Table~\ref{tab:resizing-sensitivity} reports the resulting least-cost feasible design; local refinement changed the selected PV rating for the 2,100~kWh/year, 3,500~kWh/year and 30--70\% SOC cases. These designs are not directly comparable as estimates for the same household because demand and operating limits differ.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Least-cost feasible tested designs under one-at-a-time resizing sensitivities.}
+    \label{tab:resizing-sensitivity}
+    \small
+    \begin{tabularx}{\linewidth}{@{}Y r r r r r@{}}
+        \toprule
+        Scenario & PV [kWp] & Battery [kWh] & Served [\%] & Retention [\%] & Score [EUR] \\
+        \midrule
+        Demand 2,100~kWh/year & 5.75 & 14.04 & 99.5001 & 93.080 & 11,366 \\
+        Demand 3,500~kWh/year & 8.75 & 25.74 & 99.5092 & 93.209 & 19,046 \\
+        SOC 10--90\% & 6.25 & 17.55 & 99.5168 & 92.936 & 13,270 \\
+        SOC 30--70\% & 8.75 & 24.57 & 99.5032 & 93.472 & 18,578 \\
+        Ageing disabled & 6.50 & 21.06 & 99.5018 & 100.000 & 14,924 \\
+        \bottomrule
+    \end{tabularx}
+    \par\smallskip
+    {\footnotesize Total evaluated candidates, including the 760-point base grid and local additions, are 814, 787, 787, 787 and 778 in row order. Battery values are rounded nominal energy.}
+\end{table}
+
+At fixed 7.25~kWp/19.89~kWh hardware, all five demand profiles retain 2,800~kWh per calendar year. Their results in Table~\ref{tab:load-shape-sensitivity} isolate timing effects rather than changes in annual energy.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Alternative load-shape service at fixed 2,800~kWh/year.}
+    \label{tab:load-shape-sensitivity}
+    \small
+    \begin{tabularx}{\linewidth}{@{}Y r r r@{}}
+        \toprule
+        Load shape & Served [\%] & Unserved [kWh] & Retention [\%] \\
+        \midrule
+        Reference morning/evening & 99.509 & 68.707 & 93.164 \\
+        Flat within local day & 99.590 & 57.375 & 93.273 \\
+        Daytime weighted & 99.650 & 49.020 & 93.388 \\
+        Winter weighted & 98.616 & 193.742 & 93.282 \\
+        Summer weighted & 99.792 & 29.079 & 93.038 \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+Winter weighting reduces service by 0.893 percentage points relative to the reference profile, while summer weighting raises it by 0.283 points. The daytime-weighted and flat-within-day profiles raise service by 0.141 and 0.081 points, respectively. Fixed annual consumption therefore does not determine service: seasonal coincidence between load and PV remains consequential in this scenario.
+
+Initial stored energy was varied on the same hardware while retaining the reference load and dispatch. Table~\ref{tab:initial-soc-sensitivity} shows that the 20\% lower-bound start falls just below the aggregate target; starts from 50--80\% produce the same five-year aggregate result to the displayed precision.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Fixed-hardware sensitivity to initial stored energy.}
+    \label{tab:initial-soc-sensitivity}
+    \small
+    \begin{tabularx}{\linewidth}{@{}Y r r r r@{}}
+        \toprule
+        Initial SOC [\%] & Initial energy [kWh] & Served [\%] & Unserved [kWh] & End SOH [\%] \\
+        \midrule
+        20 & 3.978 & 99.492 & 71.090 & 93.164 \\
+        50 & 9.945 & 99.509 & 68.707 & 93.164 \\
+        65 (reference) & 12.929 & 99.509 & 68.707 & 93.164 \\
+        80 & 15.912 & 99.509 & 68.707 & 93.164 \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+Table~\ref{tab:threshold-rankings} shows how stricter aggregate or year-by-year service requirements change the selected hardware under the baseline assumptions.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Least-cost tested designs after re-ranking for alternative service criteria.}
+    \label{tab:threshold-rankings}
+    \small
+    \begin{tabularx}{\linewidth}{@{}Y r r r r@{}}
+        \toprule
+        Criterion & PV [kWp] & Battery [kWh] & Served [\%] & Score [EUR] \\
+        \midrule
+        Aggregate $\geq99.0\%$ & 7.00 & 16.38 & 99.005 & 13,552 \\
+        Aggregate $\geq99.5\%$ & 7.25 & 19.89 & 99.509 & 15,206 \\
+        Aggregate $\geq99.9\%$ & 8.00 & 26.91 & 99.901 & 18,764 \\
+        Aggregate threshold 100\% & 7.25 & 42.12 & 100.000 & 24,098 \\
+        Each year $\geq99.5\%$ & 7.75 & 22.23 & 99.764 & 16,642 \\
+        \bottomrule
+    \end{tabularx}
+    \par\smallskip
+    {\footnotesize The 100.000\% entry is full service to numerical precision; the saved unmet-energy residual is $1.97\times10^{-14}$~kWh, not physically exact zero.}
+\end{table}
+
+Changing only the illustrative unit-cost coefficients also changes the least-cost tested design. For example, at EUR~750/kWp PV and EUR~500/kWh battery, the selected tested candidate is 9~kWp/16.38~kWh; at EUR~1,250/kWp PV and EUR~300/kWh battery, it is 6.5~kWp/22.23~kWh. These cost-only and service-threshold cases are re-ranked on the reference grid without scenario-specific local refinement. The tested coefficient ranges are not market-cost confidence bounds.

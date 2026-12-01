@@ -1,0 +1,149 @@
+\section*{Abbreviations}
+\small
+\renewcommand{\arraystretch}{1.05}
+\begin{tabularx}{\linewidth}{@{}L{2.5cm}Y@{}}
+    \toprule
+    Abbreviation & Meaning \\
+    \midrule
+    AC & Alternating current \\
+    AM1.5 & Air Mass 1.5 global reference spectrum \\
+    API & Application programming interface \\
+    DC & Direct current \\
+    DFN & Doyle--Fuller--Newman electrochemical model \\
+    DHI & Diffuse horizontal irradiance \\
+    DNI & Direct normal irradiance \\
+    DOD & Depth of discharge \\
+    ERA5 & Fifth-generation global reanalysis produced by the European Centre for Medium-Range Weather Forecasts \\
+    FF & Fill factor \\
+    GHI & Global horizontal irradiance \\
+    I--V & Current--voltage \\
+    LFP & Lithium iron phosphate \\
+    MPC & Model predictive control \\
+    MPP & Maximum power point \\
+    NMC & Lithium nickel manganese cobalt oxide \\
+    POA & Plane of array \\
+    P--V & Power--voltage \\
+    PV & Photovoltaic \\
+    PVGIS & Photovoltaic Geographical Information System \\
+    PyBaMM & Python Battery Mathematical Modelling library \\
+    SARAH3 & Surface Solar Radiation Data Set--Heliosat, version 3 \\
+    SOC & State of charge \\
+    SOH & State of health \\
+    STC & Standard test conditions \\
+    UTC & Coordinated Universal Time \\
+\end{tabularx}
+\normalsize
+
+\clearpage
+\section*{Symbols}
+\small
+\begin{tabularx}{\linewidth}{@{}L{3.2cm}L{2.1cm}Y@{}}
+    \toprule
+    Symbol & Unit & Definition \\
+    \midrule
+    \multicolumn{3}{@{}l}{\textbf{Photovoltaic generation and demand}} \\
+    $G$ & \(\mathrm{W\,m^{-2}}\) & Solar irradiance. \\
+    $G_{\mathrm{GHI}}$, $G_{\mathrm{DHI}}$ & \(\mathrm{W\,m^{-2}}\) & Global and diffuse horizontal irradiance. \\
+    $G_{\mathrm{DNI}}$, $G_{\mathrm{POA}}$ & \(\mathrm{W\,m^{-2}}\) & Direct normal and plane-of-array irradiance. \\
+    $G_{\mathrm{beam,POA}}$, $G_{\mathrm{sky,POA}}$ & \(\mathrm{W\,m^{-2}}\) & Beam and sky-diffuse plane-of-array components. \\
+    $G_{\mathrm{ground,POA}}$ & \(\mathrm{W\,m^{-2}}\) & Ground-reflected plane-of-array component. \\
+    $H$ & \(\mathrm{Wh\,m^{-2}}\) & Irradiation integrated over the stated period. \\
+    $\theta_z$ & degrees & Solar zenith angle. \\
+    $V_{\mathrm{oc}}$, $V_{\mathrm{mp}}$ & \(\mathrm{V}\) & Open-circuit and maximum-power-point voltage. \\
+    $I_{\mathrm{sc}}$, $I_{\mathrm{mp}}$ & \(\mathrm{A}\) & Short-circuit and maximum-power-point current. \\
+    $v$, $i$, $p$, $\theta$ & 1 & Normalised voltage, current and power; diode voltage-ratio parameter in the illustrative curve. \\
+    $n$ & 1 & Diode ideality factor. \\
+    $V_T$ & \(\mathrm{V}\) & Thermal voltage. \\
+    $\mathrm{FF}$ & 1 & Fill factor, $V_{\mathrm{mp}}I_{\mathrm{mp}}/(V_{\mathrm{oc}}I_{\mathrm{sc}})$. \\
+    $G_{\mathrm{eff}}$, $G_{\mathrm{ref}}$ & \(\mathrm{W\,m^{-2}}\) & Effective and reference irradiance in the approximate power relation. \\
+    $T_c$, $T_{\mathrm{ref}}$ & \(^{\circ}\mathrm{C}\) & Cell and reference temperatures in the approximate power relation. \\
+    $\gamma_P$ & \(\mathrm{K^{-1}}\) & Relative PV power-temperature coefficient. \\
+    $P_{\mathrm{mp}}$, $P_{\mathrm{STC}}$ & \(\mathrm{kW}\) & Maximum PV power and rated power at standard test conditions. \\
+    $P_{\mathrm{PV},t}$ & \(\mathrm{kW}\) & PV power at time step $t$. \\
+    $Y_{\mathrm{spec}}$ & \(\mathrm{kWh/kWp}\) & PV energy yield divided by installed PV peak-power rating for the stated period. \\
+    $S_{\mathrm{PV}}$ & \(\mathrm{kWp}\) & Installed PV peak-power rating. \\
+    $p_{1,t}$ & \(\mathrm{kW\,kWp^{-1}}\) & PVGIS output per installed kWp at time step $t$. \\
+    $L_t$ & \(\mathrm{kW}\) & Household load power at time step $t$. \\
+    $E_{\mathrm{load,annual}}$ & \(\mathrm{kWh}\) & Energy demand in each UTC calendar year used to normalise the synthetic load. \\
+    $\widetilde L_t$, $\xi_{j(t)}$ & 1 & Unnormalised hourly load shape and daily random multiplier. \\
+    $h_t$, $n_t$ & hour, day & Local hour of day and local day of year. \\
+    \bottomrule
+\end{tabularx}
+
+\clearpage
+\small
+{\centering
+\begin{tabularx}{\dimexpr\linewidth-28pt\relax}{@{}L{3.2cm}L{2.1cm}Y@{}}
+    \toprule
+    Symbol & Unit & Definition \\
+    \midrule
+    \addlinespace[2pt]
+    \multicolumn{3}{@{}l}{\textbf{Battery and dispatch}} \\
+    $P_{\mathrm{PV,available}}$ & \(\mathrm{kW}\) & Available PV power at the AC bus. \\
+    $P_{\mathrm{bat,in}}$ & \(\mathrm{kW}\) & Battery-terminal charging power. \\
+    $P_{\mathrm{bat,out}}$ & \(\mathrm{kW}\) & Battery-terminal discharge power. \\
+    $P_{\mathrm{load}}$ & \(\mathrm{kW}\) & Household demand power. \\
+    $P_{\mathrm{served}}$ & \(\mathrm{kW}\) & Household power supplied. \\
+    $P_{\mathrm{unserved}}$ & \(\mathrm{kW}\) & Household power deficit. \\
+    $P_{\mathrm{grid,in}}$ & \(\mathrm{kW}\) & Grid import power. \\
+    $P_{\mathrm{grid,out}}$ & \(\mathrm{kW}\) & Grid export power. \\
+    $P_{\mathrm{curt}}$, $P_{\mathrm{loss}}$ & \(\mathrm{kW}\) & Curtailed and conversion-loss power. \\
+    $V_{\mathrm{nom}}$ & \(\mathrm{V}\) & Nominal battery-pack voltage. \\
+    $Q_{\mathrm{nom}}$ & \(\mathrm{Ah}\) & Beginning-of-life nominal pack charge capacity. \\
+    $Q_{\mathrm{req}}$ & \(\mathrm{Ah}\) & Requested pack capacity before rounding to a whole number of parallel cell strings. \\
+    $E_{\mathrm{nom}}$ & \(\mathrm{kWh}\) & Beginning-of-life nominal pack energy. \\
+    $C_t$, $C_{\mathrm{end}}$ & \(\mathrm{kWh}\) & Available energy capacity at time $t$ and after the final ageing update. \\
+    $P_{\max}$ & \(\mathrm{kW}\) & Maximum battery-side transfer power at the nominal C-rate. \\
+    $E_t^-$ & \(\mathrm{kWh}\) & Energy carried into hour $t$ before that hour's capacity-fade clip. \\
+    $E_t^0$ & \(\mathrm{kWh}\) & Stored energy after the current fade clip and before dispatch. \\
+    $E_{t+1}^-$ & \(\mathrm{kWh}\) & Stored energy after hour-$t$ dispatch, before the next fade clip. \\
+    $c_t$, $d_t$ & \(\mathrm{kWh}\) & Battery-side charge and discharge energy during time step $t$. \\
+    $u_t$, $w_t$ & \(\mathrm{kWh}\) & Unserved load energy and curtailed PV energy during time step $t$. \\
+    $g_t$, $\ell_t$ & \(\mathrm{kWh}\) & PV generation and household-load energy during hour $t$. \\
+    $S_t$, $D_t$ & \(\mathrm{kWh}\) & PV surplus and residual load deficit during hour $t$. \\
+    $f_t$ & \(\mathrm{kWh}\) & Energy removed from the stored state when fade lowers its upper SOC bound. \\
+    $N_s$, $N_p$ & cells & Number of series cells and parallel cell strings. \\
+    $\eta_c$, $\eta_d$ & 1 & Charge and discharge converter efficiencies. \\
+    $z$, $z_{\mathrm{init}}$ & 1 & Modelled energy-based SOC fraction and its initial value. \\
+    $z_{\min}$, $z_{\max}$ & 1 & Lower and upper operating SOC limits. \\
+    $z_t^{\mathrm{after}}$ & 1 & Energy-based SOC after dispatch during hour $t$. \\
+    \bottomrule
+\end{tabularx}\par}
+
+\clearpage
+\small
+{\centering
+\begin{tabularx}{\dimexpr\linewidth-28pt\relax}{@{}L{3.2cm}L{2.1cm}Y@{}}
+    \toprule
+    Symbol & Unit & Definition \\
+    \midrule
+    \multicolumn{3}{@{}l}{\textbf{Ageing}} \\
+    $T_{\mathrm{amb},t}$ & \(^{\circ}\mathrm{C}\) & Ambient temperature used by the empirical model at time step $t$. \\
+    $a_t$, $s_t$ & 1 & Temperature acceleration factor and remaining capacity fraction. \\
+    $\tau_t$ & years & Temperature-weighted elapsed time in the empirical fade model. \\
+    $N_t$ & cycles & Temperature-weighted discharged-energy throughput divided by nominal energy. \\
+    $k_{\mathrm{cal}}$ & \(\mathrm{year^{-1/2}}\) & Calendar-fade coefficient in the square-root-of-time term. \\
+    $k_{\mathrm{cyc}}$ & \(\mathrm{cycle^{-1}}\) & Cycle-fade coefficient per temperature-weighted equivalent cycle. \\
+    $\Delta t$ & hours & Simulation time-step duration; one hour in the reference case. \\
+    \addlinespace[2pt]
+    \multicolumn{3}{@{}l}{\textbf{Performance and economics}} \\
+    $F_{\mathrm{served}}$ & 1 & Fraction of total modelled demand served over the stated period. \\
+    $\mathrm{SOH}$ & 1 or \% & Capacity-based state of health relative to beginning-of-life capacity. \\
+    $K$ & EUR & Illustrative cost-ranking score for PV and battery capacity. \\
+    \addlinespace[2pt]
+    \multicolumn{3}{@{}l}{\textbf{Terms}} \\
+    Nominal and available energy & & Beginning-of-life energy versus capacity remaining at the current simulated age. \\
+    Capacity retention & & Available end-of-period capacity divided by nominal capacity. \\
+    Curtailment & & PV energy neither used to serve load nor stored by the battery. \\
+    Demand-served fraction & & One minus unserved energy divided by total demand over the stated period. \\
+    Unserved-energy interval & & Hour with more than 0.001~Wh unmet demand; an interval can be only partly unserved. \\
+    Energy-balance residual & & Difference between the sides of an hourly energy-balance equation; a numerical check. \\
+    Unweighted equivalent discharge cycles & & Battery-side discharged energy divided by nominal energy; not identified physical cycles. \\
+    Temperature-weighted equivalent cycles & & Model metric $N_t$, applying the ambient-temperature factor to discharge throughput before normalising by nominal energy. \\
+    Hourly energy model & & Single-bus energy balance at hourly steps; it does not resolve sub-hourly electrical or converter dynamics. \\
+    State of charge and window & & Electrochemical theory uses a charge fraction; the coarse model's $z$ is an energy fraction. The reference window is 20--80\%. \\
+    \bottomrule
+\end{tabularx}\par}
+\normalsize
+
+\renewcommand{\arraystretch}{1.25}

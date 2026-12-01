@@ -1,6 +1,22 @@
 .venv/
 .idea/
 __pycache__/
-results/
-pvgis_cache/
-/LaTeX_report/
+
+# Downloaded and generated study data
+/results/
+/pvgis_cache/
+
+# Keep only build outputs local
+/LaTeX_report/build/
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.lof
+*.lot
+*.out
+*.run.xml
+*.synctex.gz
+*.toc
