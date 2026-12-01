@@ -117,8 +117,6 @@ the module does not download data or start simulations.
 
 Read `MPC_METHOD.md` for equations, source attribution, and limitations.
 `pv_battery_model.py` exposes the same definitions without notebook execution.
-Run `python -m unittest discover -v` for offline coupled-DFN integration tests,
-voltage/SOC constraints, degradation, and controller energy-balance checks.
 
 MPC tuning: `MPCConfig(horizon_hours=24, forecast="perfect")`.
 Rule-based sizing is the default. For a fresh MPC sizing sweep:
@@ -156,8 +154,13 @@ proxy based on LLI/LAM. Every 600 seconds it updates the estimate, solves the LP
 with the remaining current-hour duration, and predicts a full DFN trajectory for
 the proposed constant current. Predictions must stay within **2.55-4.15 V**,
 50 mV inside the unchanged physical 2.5/4.2 V cutoffs. Continuous voltage and SOC
-events supplement 60-second output checks. A bounded current search reduces
-infeasible actions before committing them. Nonzero actions also need a feasible
+events supplement 60-second output checks. A five-point current grid and bounded
+local refinement minimise integrated-energy mismatch to the EMS target. The
+instantaneous AC surplus/deficit, converted to battery-terminal power, is a
+separate cap, checked at every output sample and by a continuous power event.
+The search explores sampled feasibility boundaries without assuming globally
+monotone degradation/rest feasibility; it is not a global optimality guarantee.
+Nonzero actions also need a feasible
 one-hour rest prediction at the measured ambient temperature: voltage can rise
 after charging as plated lithium re-intercalates. An additional 5 mV current-action
 reserve leaves room for relaxation. Rejected trajectories consume no
@@ -172,10 +175,24 @@ side reactions. There are no long constant-voltage charging holds. SOC is the
 negative-electrode bulk stoichiometry relative to beginning-of-life endpoints,
 and the scheduling capacity proxy is **not** a measured capacity/SOH test.
 
-The pack uses 13 series cells and `ceil(selected pack Ah / 5 Ah)` parallel cells,
-with power calculated as `Ns * Np * Vcell * Icell`. Actual rounded pack capacity
-and nameplate energy are reported, including their difference from the sizing
-model's 48 V assumption. Lumped thermal dynamics use measured hourly ambient
+Sizing, cost, coarse dispatch and DFN all use the immutable `PackSpec` constructed
+from `Case`: 13 series cells and `ceil(requested pack Ah / 5 Ah)` parallel cells,
+with 3.6 V nominal cell voltage. A 200 Ah pack is therefore **9.36 kWh** at
+46.8 V nominal in both models; the former 48 V sizing assumption is removed.
+Requested Ah, rounded Ah, cell counts, nominal kWh and SOC-window nameplate energy
+are reported separately. The default 15%-99.5% window gives 7.9092 kWh for this
+pack, before ageing or voltage restrictions. C-rate specifies cell current
+(`0.5 * 5 Ah = 2.5 A`); coarse power uses nominal voltage, while DFN power uses
+`Ns * Np * Vcell * Icell`. Configure pack layout on `Case`, rather than separately
+in `CellStudyConfig`.
+
+Both 0.95 efficiencies are **converter-only**, between the common AC bus and the
+battery terminals. The coarse battery itself is internally lossless; DFN adds its
+resolved electrochemical/thermal losses. PVGIS power is available generation at
+that same AC bus, after PVGIS's own PV-system losses (14% by default); those losses
+are not applied again. Supplied `pv_kw_per_kwp` profiles use the same bus convention.
+
+Lumped thermal dynamics use measured hourly ambient
 temperature, an assumed cooling coefficient, and persistent cell temperature.
 The cracking mesh uses 30 radial points and 5 points in each electrode/separator;
 mesh and tolerance convergence remain necessary before thesis conclusions.
@@ -190,14 +207,21 @@ python pv_battery_model.py --city Madrid --country ES --years 1 --skip-cell-stud
 ```
 
 `CellStudyConfig` exposes control/output periods, rest prediction duration, thermal
-assumptions, mesh, solver tolerances, voltage reserves and pack layout. For Python-only coarse runs,
+assumptions, mesh, solver tolerances and voltage reserves. For Python-only coarse runs,
 pass `cell_config=CellStudyConfig(enabled=False)` to `run_study`.
 
 Results are saved under the sizing controller's `pybamm_results/` directory:
 `run_metadata.json`, `cell_summary.csv`, and one folder per season/radius with
 `cell_trace.csv`, `hourly_dispatch.csv` and voltage/SOC/degradation PNG/PDF figures.
 The trace includes SEI, crack-SEI and plating capacity losses, LLI, electrode LAM,
-porosity, temperature, current, requested/applied pack power and limiting flags.
+porosity, temperature, current, requested/applied/average pack power, independent
+bus cap and signed average-power residual. Limiting reasons distinguish C-rate,
+voltage, SOC, rest, numerical failure and constant-current approximation; rejected
+search-trial reasons are recorded separately from the accepted action's limits.
+A constant current cannot maintain constant power as voltage changes: when the
+bus cap binds, average power can fall below the target. This residual is explicit,
+including shortfalls smaller than 1%; `constraint_limited` flags residuals above
+0.1% (with a 1 mW absolute floor). A finite search can also leave a small residual.
 The summary records runtime, completed duration, voltage extrema and rejected
 predictions. Short-window losses should not be extrapolated into lifetime SOH.
 

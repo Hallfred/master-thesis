@@ -7,10 +7,62 @@ from locations import city_slug, lookup_city, validate_location
 
 
 @dataclass(frozen=True)
+class PackSpec:
+    """Balanced pack hardware shared by sizing, cost, dispatch and DFN."""
+
+    series_cells: int
+    parallel_cells: int
+    cell_nominal_ah: float
+    cell_nominal_voltage_v: float
+    max_c_rate: float
+
+    def __post_init__(self):
+        values = tuple(asdict(self).values())
+        if not np.isfinite(values).all() or min(values) <= 0:
+            raise ValueError("Pack dimensions, cell ratings and C-rate must be positive and finite")
+        if any(int(n) != n for n in (self.series_cells, self.parallel_cells)):
+            raise ValueError("Series and parallel cell counts must be integers")
+
+    @property
+    def nominal_ah(self):
+        return self.parallel_cells * self.cell_nominal_ah
+
+    @property
+    def nominal_voltage_v(self):
+        return self.series_cells * self.cell_nominal_voltage_v
+
+    @property
+    def nominal_kwh(self):
+        return self.nominal_ah * self.nominal_voltage_v / 1000
+
+    @property
+    def cell_current_limit_a(self):
+        return self.max_c_rate * self.cell_nominal_ah
+
+    @property
+    def nominal_dc_power_limit_kw(self):
+        # The coarse lossless battery uses nominal voltage to represent C-rate.
+        return self.max_c_rate * self.nominal_kwh
+
+    def metadata(self, requested_ah, soc_min, soc_max):
+        return {
+            **asdict(self), "requested_pack_ah": requested_ah,
+            "actual_pack_ah": self.nominal_ah,
+            "capacity_rounding_ah": self.nominal_ah - requested_ah,
+            "pack_nominal_voltage_v": self.nominal_voltage_v,
+            "actual_pack_nominal_kwh": self.nominal_kwh,
+            "usable_soc_window_kwh": self.nominal_kwh * (soc_max - soc_min),
+            "cell_current_limit_a": self.cell_current_limit_a,
+            "pack_current_limit_a": self.parallel_cells * self.cell_current_limit_a,
+            "nominal_dc_power_limit_kw": self.nominal_dc_power_limit_kw,
+        }
+
+
+@dataclass(frozen=True)
 class Case:
     start: str = "2019-01-01"
     years: int = 5
-    city: str = "Madrid"
+    city: str = "Rome"
     country_code: str | None = None  # optional ISO code, e.g. ES, NO, DE
     latitude_deg: float | None = None
 
@@ -31,13 +83,16 @@ class Case:
     reference_pv_kwp: float = 6.0  # input plots only, not an optimized size
 
     # batteri
-    battery_bus_v: float = 48.0
+    series_cells: int = 13
+    cell_nominal_ah: float = 5.0  # OKane2022 cell; parallel count rounds upward
+    cell_nominal_voltage_v: float = 3.6
     initial_soc: float = 0.65
-    soc_min: float = 0.15
-    soc_max: float = 0.995
+    soc_min: float = 0.20
+    soc_max: float = 0.80
     max_c_rate: float = 0.5
 
-    #effektivitet
+    # Converter-only efficiencies between the common AC bus and battery terminals.
+    # The coarse battery is internally lossless; DFN resolves internal cell losses.
     charge_efficiency: float = 0.95
     discharge_efficiency: float = 0.95
 
@@ -61,6 +116,12 @@ class Case:
     random_seed: int = 67
     profile_csv: str | None = None  # columns: time, pv_kw_per_kwp, load_kw, ambient_c
     output_dir: str = "results"  # root; city and study years are appended
+
+    def pack_spec(self, requested_ah):
+        if not np.isfinite([requested_ah, self.cell_nominal_ah]).all() or min(requested_ah, self.cell_nominal_ah) <= 0:
+            raise ValueError("Requested pack Ah and nominal cell Ah must be positive and finite")
+        return PackSpec(self.series_cells, int(np.ceil(requested_ah / self.cell_nominal_ah)),
+                        self.cell_nominal_ah, self.cell_nominal_voltage_v, self.max_c_rate)
 
     @property
     def city_folder(self):
@@ -94,16 +155,13 @@ class CellStudyConfig:
     windows: tuple = (("winter", "2019-01-15"), ("summer", "2019-07-15"))
     hours: int = 48
     particle_radius_factors: tuple = (1.0, 0.8, 1.2)
-    series_cells: int = 13
-    parallel_cells: int | None = None  # ceil(selected pack Ah / cell Ah)
-    cell_nominal_voltage_v: float = 3.6  # pack nameplate estimate only
     thermal: str = "lumped"  # or "isothermal"
     cooling_w_m2_k: float = 10.0  # assumed, not calibrated pack cooling
     output_period_s: int = 60
     control_period_s: int = 600
     mesh_points: int = 5  # through-electrode mesh
     particle_mesh_points: int = 30  # cracking requires a finer radial mesh
-    soc_ceiling: float = 0.995
+    soc_ceiling: float = 0.80
     voltage_margin_v: float = 0.05  # inside the parameter set's hard cutoffs
     voltage_headroom_v: float = 0.005  # additional reserve for post-charge relaxation
     rest_prediction_s: int = 3600
@@ -221,6 +279,8 @@ def get_historical_pv(c):
         raise ValueError("Non-finite PVGIS observations")
     df = pd.DataFrame(index=hours)
     df.index.name = "time"
+    # Available generation at the common AC bus, after PVGIS system losses.
+    # Do not apply pv_system_loss_pct again during dispatch.
     df["pv_kw_per_kwp"] = raw["P"].to_numpy() / 1000.0  # W -> kW, for 1 kWp
     df["ambient_c"] = raw["temp_air"].to_numpy()
     df["poa_global"] = raw[["poa_direct", "poa_sky_diffuse", "poa_ground_diffuse"]].sum(axis=1).to_numpy()
@@ -418,9 +478,12 @@ def simulate(c: Case, profiles: pd.DataFrame, pv_kwp: float,
     pv = pv_kwp * pv_unit
     details = []
     fade_spill_total = 0.0
-    nominal_kwh = initial_capacity_ah * c.battery_bus_v / 1000.0
+    pack = c.pack_spec(initial_capacity_ah)
+    requested_ah = initial_capacity_ah
+    initial_capacity_ah = pack.nominal_ah
+    nominal_kwh = pack.nominal_kwh
     battery_kwh = c.initial_soc * nominal_kwh
-    max_dc_transfer_kwh = c.max_c_rate * nominal_kwh  # hourly time step
+    max_dc_transfer_kwh = pack.nominal_dc_power_limit_kw  # one-hour time step
 
     temp_years = 0.0
     temp_efc = 0.0
@@ -494,6 +557,7 @@ def simulate(c: Case, profiles: pd.DataFrame, pv_kwp: float,
     cost_eur = (pv_kwp * c.eur_per_kwp_pv
                 + nominal_kwh * c.eur_per_kwh_battery)
     row = {
+        **pack.metadata(requested_ah, c.soc_min, c.soc_max),
         "controller": controller,
         "forecast": mpc_config.forecast if controller == "mpc" else "none",
         "fade_spill_kwh": fade_spill_total,
@@ -605,15 +669,15 @@ def plot_sizing(c, table, selected, output_dir, show=False):
         ("end_soh_pct", "Final state of health [%]", "viridis"),
         ("example_cost_eur", "Illustrative capital cost [EUR]", "cividis"),
     ]):
-        grid = table.pivot(index="initial_capacity_ah", columns="pv_kwp", values=metric).sort_index()
+        grid = table.pivot(index="requested_pack_ah", columns="pv_kwp", values=metric).sort_index()
         image = ax.imshow(grid.to_numpy(), origin="lower", aspect="auto", cmap=cmap)
         ax.set_xticks(range(len(grid.columns)), [f"{p:g}" for p in grid.columns])
         ax.set_yticks(range(len(grid.index)), [f"{q:g}" for q in grid.index])
-        ax.set(xlabel="PV size [kWp]", ylabel="Battery capacity [Ah]", title=title)
+        ax.set(xlabel="PV size [kWp]", ylabel="Requested battery capacity [Ah]", title=title)
         for _, row in table.loc[table.feasible].iterrows():
-            ax.plot(grid.columns.get_loc(row.pv_kwp), grid.index.get_loc(row.initial_capacity_ah),
+            ax.plot(grid.columns.get_loc(row.pv_kwp), grid.index.get_loc(row.requested_pack_ah),
                     "o", ms=9, mfc="none", mec="white", label="Meets both targets")
-        ax.plot(grid.columns.get_loc(selected.pv_kwp), grid.index.get_loc(selected.initial_capacity_ah),
+        ax.plot(grid.columns.get_loc(selected.pv_kwp), grid.index.get_loc(selected.requested_pack_ah),
                 "*", ms=14, color="tomato", markeredgecolor="black")
         fig.colorbar(image, ax=ax, shrink=.8)
     status = "Selected feasible design" if selected.feasible else "No feasible design; star is a diagnostic candidate"
@@ -712,6 +776,9 @@ def run_study(c=CASE, controller="rule_based", mpc_config=MPC,
                 "created_utc": datetime.now(timezone.utc).isoformat(),
                 "provenance": profiles.attrs.get("provenance", {}),
                 "assumptions": ["Hourly off-grid energy model; no grid trading.",
+                                "Efficiencies are converter-only; the coarse battery is internally lossless, DFN adds cell losses.",
+                                "PVGIS power is available at the common AC bus after PV-system losses; no second PV loss factor.",
+                                "C-rate fixes cell current; coarse power uses pack nominal voltage, DFN uses terminal voltage.",
                                 "Load and economic assumptions are user inputs, not city statistics.",
                                 "Battery ageing and costs are illustrative."]}
     # Each controller run keeps its own configuration; shared inputs live above it.
@@ -720,6 +787,10 @@ def run_study(c=CASE, controller="rule_based", mpc_config=MPC,
     plot_inputs(c, profiles, inputs_dir, show)
     print(f"Sizing {len(c.pv_options_kwp) * len(c.battery_options_ah)} designs using {controller}...", flush=True)
     table, selected = size_system(c, profiles, controller, mpc_config, require_feasible=False)
+    metadata["selected_pack"] = c.pack_spec(float(selected.requested_pack_ah)).metadata(
+        float(selected.requested_pack_ah), c.soc_min, c.soc_max)
+    (results_dir / "run_metadata.json").write_text(
+        json.dumps(metadata, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
     table.to_csv(results_dir / "sizing_trials.csv", index=False)
     pd.DataFrame([selected]).to_csv(results_dir / "selected_design.csv", index=False)
     plot_sizing(c, table, selected, results_dir, show)
@@ -733,7 +804,7 @@ def run_study(c=CASE, controller="rule_based", mpc_config=MPC,
     for label, strategy, cfg in jobs:
         print(f"Simulating {label} for {c.city}...", flush=True)
         summary, trace = simulate(c, profiles, float(selected.pv_kwp),
-                                  float(selected.initial_capacity_ah), True, strategy, cfg)
+                                  float(selected.requested_pack_ah), True, strategy, cfg)
         folder = results_dir / "dispatch" / label
         folder.mkdir(parents=True, exist_ok=True)
         trace.to_csv(folder / "hourly_dispatch.csv", index_label="time")

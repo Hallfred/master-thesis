@@ -11,6 +11,17 @@ $$PV_k+d_k\eta_d+u_k=L_k+c_k/\eta_c+w_k.$$
 
 Here $u$ is unserved energy, $w$ is curtailed PV. Direct PV serves demand first; charge only from net surplus, discharge only into net deficit. This restriction prevents simultaneous charging/discharging and intentionally excludes grid trading and flexible demand. All powers are integrated over **one hour**. SOC limits use current faded capacity; the C-rate power rating uses initial capacity, preserving the baseline assumption.
 
+Both model levels use the same immutable pack specification: 13 series cells,
+`ceil(requested Ah / 5 Ah)` parallel cells and 3.6 V nominal cell voltage by default.
+Thus 200 Ah means 9.36 kWh nameplate in sizing, cost and DFN. Reported SOC-window
+energy is nameplate energy times `(soc_max - soc_min)`, before voltage restrictions
+or ageing. C-rate sets cell current; coarse power uses nominal voltage and DFN
+uses instantaneous terminal voltage. Requested and rounded capacities are explicit.
+The two 0.95 factors are converter-only efficiencies between the common AC bus
+and battery terminals: the coarse battery is internally lossless, and DFN adds
+its resolved internal losses. PVGIS generation is already available at this bus,
+after PV-system losses; its configured 14% loss is not applied again in dispatch.
+
 Minimize $1000\sum u_k+0.001\sum(c_k+d_k)-0.1E_H$. These are **chosen numerical priorities, not sourced prices or calibrated ageing costs**. Curtailment has no penalty, so wasting energy through cycling is not rewarded. Terminal stored-energy value limits end-of-horizon depletion; it is a heuristic, not a long-term feasibility guarantee. Test horizon/weight sensitivity before thesis conclusions. The coarse sizing controller freezes capacity over each horizon, updates empirical ageing hourly, and re-solves. Selected hardware additionally runs the coupled electrochemical controller below. Neither objective explicitly optimizes degradation.
 
 Only the first action is applied. Current-hour PV/load are assumed measured at dispatch; future values use either `perfect` (ideal-forecast benchmark) or `persistence` (repeat the latest available UTC day; first-day zero future PV). This does not test subhourly forecast errors. The horizon shrinks at the dataset end; terminal reward remains active. Solver failure stops with an explicit error, never a silent fallback.
@@ -44,10 +55,28 @@ rollouts also require 5 mV additional voltage headroom in the direction of curre
 and a feasible one-hour rest continuation at the measured ambient temperature.
 This addresses voltage rise during relaxation, including re-intercalation of
 plated lithium after charging; the rest prediction is discarded after checking.
-An infeasible candidate is discarded; bounded current search tries reduced currents from the
-same accepted state, including zero. Only a complete accepted trajectory advances
+The EMS average-power target and instantaneous AC surplus/deficit cap are separate.
+The latter is referred to battery terminals using converter efficiencies and
+enforced by sampled checks plus a continuous power event. Current magnitude is
+bounded by the lesser of the cell C-rate limit and `P_cap/(Ns*Np*v_min)`.
+A five-point grid samples the entire bounded current range, followed by local
+refinement of sampled feasibility boundaries and integrated-energy target
+crossings. The accepted rollout minimises average-energy mismatch among feasible
+samples. This avoids assuming globally monotone coupled degradation/rest
+feasibility, but a finite grid cannot guarantee finding every feasible island or
+a global optimum. All trials start from the same unchanged accepted state,
+including zero. Only a complete accepted trajectory advances
 time, temperature, concentration profiles, cracking and degradation. If rest is
 also infeasible, the run fails explicitly rather than suppressing a physical event.
+
+The trace records the signed requested-minus-applied average-power residual and
+separate limiting/search-rejection reasons for C-rate, voltage, SOC, rest,
+numerical failure, bus power and constant-current approximation. Constant current
+cannot exactly reproduce constant power as voltage varies. In particular, a
+binding instantaneous cap can cause an average-energy shortfall even with no
+electrochemical limit; this residual is reported explicitly. The limiting flag
+uses a 0.1% relative / 1 mW absolute residual threshold; smaller residuals remain
+visible. Finite refinement may also leave search-resolution error.
 
 Thus voltage feasibility is predicted over each applied action; the entire
 24-hour horizon is not optimized with nonlinear DFN constraints. Forecast errors

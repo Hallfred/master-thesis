@@ -45,13 +45,11 @@ VARIABLES = {
 def validate_config(c, cfg):
     if cfg.model not in ("DFN", "SPMe") or cfg.parameter_set != "OKane2022":
         raise ValueError("Use DFN or SPMe with the coupled OKane2022 parameter set")
-    for name in ("hours", "series_cells", "output_period_s", "control_period_s",
+    for name in ("hours", "output_period_s", "control_period_s",
                  "mesh_points", "particle_mesh_points", "current_search_iterations", "rest_prediction_s"):
         value = getattr(cfg, name)
         if not np.isfinite(value) or value < 1 or int(value) != value:
             raise ValueError(f"{name} must be a positive integer")
-    if cfg.parallel_cells is not None and (cfg.parallel_cells < 1 or int(cfg.parallel_cells) != cfg.parallel_cells):
-        raise ValueError("parallel_cells must be a positive integer")
     if not 0 < c.soc_min < c.initial_soc < min(c.soc_max, cfg.soc_ceiling) < 1:
         raise ValueError("Cell study requires SOC min < initial SOC < effective SOC max < 1")
     if c.max_c_rate <= 0 or not np.isfinite(c.max_c_rate):
@@ -61,9 +59,9 @@ def validate_config(c, cfg):
     if (cfg.thermal not in ("lumped", "isothermal") or cfg.cooling_w_m2_k <= 0
             or not np.isfinite(cfg.cooling_w_m2_k)):
         raise ValueError("Use lumped or isothermal thermal dynamics and positive cooling")
-    if (not np.isfinite([cfg.voltage_margin_v, cfg.rtol, cfg.atol, cfg.cell_nominal_voltage_v]).all()
-            or min(cfg.voltage_margin_v, cfg.rtol, cfg.atol, cfg.cell_nominal_voltage_v) <= 0):
-        raise ValueError("Voltage margin, solver tolerances and nominal voltage must be positive")
+    if (not np.isfinite([cfg.voltage_margin_v, cfg.rtol, cfg.atol]).all()
+            or min(cfg.voltage_margin_v, cfg.rtol, cfg.atol) <= 0):
+        raise ValueError("Voltage margin and solver tolerances must be positive")
     if not np.isfinite(cfg.voltage_headroom_v) or not 0 < cfg.voltage_headroom_v < cfg.voltage_margin_v:
         raise ValueError("Voltage headroom must be positive and smaller than the voltage margin")
     if not cfg.particle_radius_factors or any(not np.isfinite(f) or f <= 0 for f in cfg.particle_radius_factors):
@@ -80,11 +78,13 @@ class DegradationPlant:
         if not np.isfinite(pack_ah) or pack_ah <= 0 or not np.isfinite(radius_factor) or radius_factor <= 0:
             raise ValueError("Pack capacity and radius factor must be positive and finite")
         self.case, self.cfg = c, cfg
+        self.pack = c.pack_spec(pack_ah)
         self.parameters = pybamm.ParameterValues(cfg.parameter_set)
-        self.cell_ah = float(self.parameters["Nominal cell capacity [A.h]"])
-        self.np = cfg.parallel_cells or int(np.ceil(pack_ah / self.cell_ah))
-        self.ns = cfg.series_cells
-        self.nominal_kwh = self.ns * self.np * self.cell_ah * cfg.cell_nominal_voltage_v / 1000
+        self.cell_ah = self.pack.cell_nominal_ah
+        if not np.isclose(self.cell_ah, float(self.parameters["Nominal cell capacity [A.h]"])):
+            raise ValueError("Pack nominal cell Ah must match the electrochemical parameter set")
+        self.np, self.ns = self.pack.parallel_cells, self.pack.series_cells
+        self.nominal_kwh = self.pack.nominal_kwh
         self.soc_min, self.soc_max = c.soc_min, min(c.soc_max, cfg.soc_ceiling)
         self.v_min = float(self.parameters["Lower voltage cut-off [V]"]) + cfg.voltage_margin_v
         self.v_max = float(self.parameters["Upper voltage cut-off [V]"]) - cfg.voltage_margin_v
@@ -116,6 +116,12 @@ class DegradationPlant:
             ("Controller upper SOC", self.soc_max - soc),
         ):
             self.model.events.append(pybamm.Event(name, expression))
+        # A separate instantaneous terminal-power cap, converted from the AC bus.
+        # The tiny offset avoids an identically zero event during zero-current rest.
+        power_w = abs(self.model.variables["Current [A]"] * voltage) * self.ns * self.np
+        self.model.events.append(pybamm.Event(
+            "Controller bus power cap",
+            pybamm.InputParameter("Controller power cap [W]") + 1e-6 - power_w))
         self.solver = pybamm.IDAKLUSolver(rtol=cfg.rtol, atol=cfg.atol)
         self.simulation = pybamm.Simulation(
             self.model, parameter_values=self.parameters, solver=self.solver,
@@ -130,10 +136,13 @@ class DegradationPlant:
         self.time_origin = float(self.state.t[-1])
         self.predictions = self.rejected_predictions = 0
         self.last_rejection = ""
+        self.last_rejection_reasons = set()
 
     @staticmethod
-    def inputs(current_a, ambient_c):
-        return {"Current function [A]": float(current_a), "Ambient temperature [K]": float(ambient_c) + 273.15}
+    def inputs(current_a, ambient_c, power_limit_kw=0.):
+        return {"Current function [A]": float(current_a),
+                "Ambient temperature [K]": float(ambient_c) + 273.15,
+                "Controller power cap [W]": float(power_limit_kw) * 1000}
 
     @property
     def soc(self):
@@ -146,20 +155,25 @@ class DegradationPlant:
                   for key in ("lli_pct", "lam_negative_pct", "lam_positive_pct")]
         return self.nominal_kwh * max(0.01, 1 - max(0, *losses) / 100)
 
-    def _predict(self, current_a, ambient_c, duration_s, starting_state=None):
+    def _predict(self, current_a, ambient_c, duration_s, starting_state=None, power_limit_kw=0.):
         self.predictions += 1
         return self.solver.step(
             self.state if starting_state is None else starting_state,
             self.simulation.built_model, duration_s, save=False,
-            inputs=self.inputs(current_a, ambient_c),
+            inputs=self.inputs(current_a, ambient_c, power_limit_kw),
             t_eval=np.array([0., duration_s]),
             t_interp=np.linspace(0., duration_s, max(2, int(np.ceil(duration_s / self.cfg.output_period_s)) + 1)),
         )
 
     def _feasible(self, trial, current_a, duration_s, power_limit_kw, starting_time=None):
+        self.last_rejection_reasons = set()
         start = self.state.t[-1] if starting_time is None else starting_time
         if trial.termination != "final time" or abs(trial.t[-1] - start - duration_s) > 1e-4:
             self.last_rejection = f"termination={trial.termination}, completed_s={trial.t[-1]-start:.6g}"
+            termination = trial.termination.lower()
+            reason = ("voltage" if "voltage" in termination else "soc" if "soc" in termination
+                      else "bus_cap" if "power cap" in termination else "physical_event")
+            self.last_rejection_reasons.add(reason)
             return False
         voltage = trial["Terminal voltage [V]"].entries
         soc = trial["Controller SOC"].entries
@@ -169,84 +183,165 @@ class DegradationPlant:
         hi = self.soc_max - (1e-4 if current_a < 0 else 0)
         v_lo = self.v_min + (self.cfg.voltage_headroom_v if current_a > 0 else 0)
         v_hi = self.v_max - (self.cfg.voltage_headroom_v if current_a < 0 else 0)
-        feasible = bool(np.isfinite(voltage).all() and np.isfinite(soc).all()
-                    and voltage.min() >= v_lo and voltage.max() <= v_hi
-                    and soc.min() >= lo and soc.max() <= hi
-                    and power.max() <= power_limit_kw + 1e-9)
-        if not feasible:
+        if not np.isfinite(voltage).all() or not np.isfinite(soc).all():
+            self.last_rejection_reasons.add("numerical_failure")
+        if voltage.min() < v_lo or voltage.max() > v_hi:
+            self.last_rejection_reasons.add("voltage")
+        if soc.min() < lo or soc.max() > hi:
+            self.last_rejection_reasons.add("soc")
+        if power.max() > power_limit_kw + 1e-9:
+            self.last_rejection_reasons.add("bus_cap")
+        if self.last_rejection_reasons:
             self.last_rejection = (f"V={voltage.min():.9g}..{voltage.max():.9g}, "
                                    f"SOC={soc.min():.9g}..{soc.max():.9g}, "
                                    f"power={power.max():.9g}/{power_limit_kw:.9g} kW")
-        return feasible
+        return not self.last_rejection_reasons
 
-    def advance(self, requested_dc_kw, ambient_c, duration_s):
-        """Predict and commit a safe current, positive for discharge.
+    def advance(self, requested_dc_kw, ambient_c, duration_s, bus_cap_dc_kw=None):
+        """Match average requested DC power with one safe constant-current action.
 
-        The feasible prefix is found by bounded current search. Even predictions
-        that hit an event are discarded in full: time and degradation advance only
-        when a complete feasible interval is committed.
+        bus_cap_dc_kw is the independent instantaneous AC surplus/deficit converted
+        to battery-terminal power. Standalone callers may omit it to cap at the
+        request. A coarse grid precedes local refinement: coupled degradation and
+        rest feasibility need not be globally monotone. All trials use the same
+        accepted state, and only one complete feasible trajectory is committed.
         """
         if (not np.isfinite([requested_dc_kw, ambient_c, duration_s]).all() or duration_s <= 0
                 or ambient_c <= -273.15):
             raise ValueError("Invalid current request, ambient temperature or duration")
         request = float(requested_dc_kw)
-        power_limit = abs(request)
-        # Using the most adverse allowed voltage ensures the initial candidate
-        # cannot consume more PV or supply more demand than the EMS permits.
-        voltage_bound = self.v_max
-        current = np.sign(request) * min(
-            power_limit * 1000 / (self.ns * self.np * voltage_bound),
-            self.case.max_c_rate * self.cell_ah)
+        power_limit = abs(request) if bus_cap_dc_kw is None else float(bus_cap_dc_kw)
+        if not np.isfinite(power_limit) or power_limit < 0:
+            raise ValueError("Instantaneous bus cap must be nonnegative and finite")
+        target = min(abs(request), power_limit)
+        current_limit = min(self.pack.cell_current_limit_a,
+                            power_limit * 1000 / (self.ns * self.np * self.v_min))
+        starting_state = self.state
+        candidates, rejections = {}, {}
 
-        def attempt(value):
+        def attempt(magnitude):
+            if magnitude in candidates:
+                return candidates[magnitude]
+            value = np.sign(request) * magnitude
+            reasons = set()
+            checking_rest = False
             try:
-                trial = self._predict(value, ambient_c, duration_s)
+                trial = self._predict(value, ambient_c, duration_s,
+                                      starting_state=starting_state, power_limit_kw=power_limit)
                 if self._feasible(trial, value, duration_s, power_limit):
                     if value != 0:
                         # Plated lithium can re-intercalate during rest and raise
                         # SOC/OCV even after charging stops. Reject actions that
                         # leave no feasible rest continuation at measured ambient.
+                        checking_rest = True
                         rest = self._predict(0., ambient_c, self.cfg.rest_prediction_s,
                                              starting_state=trial.last_state)
                         if not self._feasible(rest, 0., self.cfg.rest_prediction_s, 0.,
                                               starting_time=trial.t[-1]):
-                            self.rejected_predictions += 1
-                            return None
-                    return trial
+                            reasons = {"rest", *self.last_rejection_reasons}
+                    if not reasons:
+                        energy = float(trapezoid(
+                            np.abs(value * trial["Terminal voltage [V]"].entries * self.ns * self.np / 1000),
+                            trial.t) / 3600)
+                        candidates[magnitude] = (trial, energy * 3600 / duration_s)
+                        return candidates[magnitude]
+                else:
+                    reasons = self.last_rejection_reasons.copy()
             except pybamm.SolverError as exc:
                 self.last_rejection = str(exc)
-                self.rejected_predictions += 1
-                return None
+                # Initial event violations can be reported as SolverError too.
+                message = str(exc).lower()
+                reasons = {"voltage" if "voltage" in message else "soc" if "soc" in message
+                           else "bus_cap" if "power cap" in message else "numerical_failure"}
+                if checking_rest:
+                    reasons.add("rest")
             self.rejected_predictions += 1
+            rejections[magnitude] = reasons
+            candidates[magnitude] = None
             return None
 
-        accepted = attempt(current)
-        accepted_current = current
-        limited = False
-        if accepted is None:
-            limited = True
-            accepted = attempt(0.)
-            accepted_current = 0.
-            if accepted is None:
-                raise RuntimeError(
-                    f"No feasible DFN rest step at {(self.state.t[-1]-self.time_origin)/3600:.3f} h; "
-                    f"{self.last_rejection}")
-            low, high = 0., 1.
-            for _ in range(self.cfg.current_search_iterations):
-                middle = (low + high) / 2
-                trial = attempt(current * middle)
-                if trial is None:
-                    high = middle
-                else:
-                    low, accepted, accepted_current = middle, trial, current * middle
+        grid = np.linspace(0., current_limit, 5) if target > 0 else np.array([0.])
+        for magnitude in grid:
+            attempt(float(magnitude))
+        # First refine each sampled feasible/infeasible boundary. Then use all
+        # resulting samples to refine energy-target crossings. This also finds a
+        # small target when the first nonzero coarse-grid trial was infeasible.
+        for phase in ("boundary", "target"):
+            points = sorted(candidates)
+            for low, high in zip(points[:-1], points[1:]):
+                left, right = candidates[low], candidates[high]
+                if phase == "boundary" and (left is None) == (right is None):
+                    continue
+                if phase == "target" and (left is None or right is None):
+                    continue
+                for _ in range(self.cfg.current_search_iterations):
+                    if left is None and right is None:
+                        break
+                    if left is not None and right is not None:
+                        if min(abs(left[1] - target), abs(right[1] - target)) <= max(1e-8, target * 1e-4):
+                            break
+                        if (left[1] - target) * (right[1] - target) >= 0:
+                            break
+                        # Interpolation resolves low targets even with a large cap.
+                        middle = low + (high - low) * (target - left[1]) / (right[1] - left[1])
+                    else:
+                        middle = (low + high) / 2
+                    trial = attempt(float(middle))
+                    if trial is None:
+                        if left is not None:
+                            high, right = middle, None
+                        else:
+                            low, left = middle, None
+                    elif left is None:
+                        high, right = middle, trial
+                    elif right is None:
+                        low, left = middle, trial
+                    elif (left[1] - target) * (trial[1] - target) <= 0:
+                        high, right = middle, trial
+                    else:
+                        low, left = middle, trial
+        feasible = [(abs(result[1] - target), magnitude, result)
+                    for magnitude, result in candidates.items() if result is not None]
+        if not feasible:
+            raise RuntimeError(
+                f"No feasible DFN action at {(self.state.t[-1]-self.time_origin)/3600:.3f} h; "
+                f"{self.last_rejection}")
+        _, magnitude, (accepted, average_power) = min(feasible, key=lambda item: (item[0], item[1]))
+        accepted_current = np.sign(request) * magnitude
+        residual = request - np.sign(request) * average_power
+        limited = abs(residual) > max(1e-6, abs(request) * 1e-3)
+        reasons = set()
+        if limited:
+            if abs(request) > power_limit:
+                reasons.add("bus_cap")
+            if np.isclose(magnitude, self.pack.cell_current_limit_a):
+                reasons.add("c_rate")
+            higher = [value for value in rejections if value > magnitude]
+            if higher:
+                reasons.update(rejections[min(higher)])
+            if not reasons:
+                reasons.add("current_search_resolution")
+        peak_power = float(np.abs(accepted_current * accepted["Terminal voltage [V]"].entries
+                                  * self.ns * self.np / 1000).max())
+        # Constant current has a varying power trace. At a binding bus cap its
+        # mean may fall short even when no cell constraint binds (also <1%).
+        if (target - average_power > max(1e-6, target * 1e-4)
+                and peak_power >= power_limit * (1 - 2 ** (-self.cfg.current_search_iterations))
+                and peak_power > average_power):
+            reasons.update(("bus_cap", "constant_current_approximation"))
         frame = pd.DataFrame({key: np.asarray(accepted[name].entries).reshape(-1)
                               for key, name in VARIABLES.items()})
         frame["elapsed_s"] = accepted.t - self.time_origin
         frame["soc"] = accepted["Controller SOC"].entries
         frame["current_a"] = accepted_current
         frame["requested_dc_kw"] = request
+        frame["bus_cap_dc_kw"] = power_limit
         frame["pack_dc_kw"] = accepted_current * frame.voltage_v * self.ns * self.np / 1000
+        frame["average_dc_kw"] = np.sign(request) * average_power
+        frame["power_residual_kw"] = residual
         frame["constraint_limited"] = limited
+        frame["limiting_reasons"] = ";".join(sorted(reasons))
+        frame["search_rejection_reasons"] = ";".join(sorted(set().union(*rejections.values())))
         self.state = accepted.last_state
         energy = float(trapezoid(frame.pack_dc_kw, frame.elapsed_s) / 3600)
         return frame, energy
@@ -293,11 +388,15 @@ def simulate_electrochemical(c, profiles, pv_kwp, pack_ah, cfg, mpc_config, radi
                                        scheduling_case.soc_max) * capacity
             charge_plan, discharge_plan = mpc_action(
                 scheduling_case, mpc_config, pv, load, i, estimated_energy,
-                capacity, c.max_c_rate * plant.nominal_kwh,
+                capacity, plant.pack.nominal_dc_power_limit_kw,
                 first_step_hours=remaining_hours)
             request = (discharge_plan - charge_plan) / remaining_hours
             duration = min(cfg.control_period_s, 3600 - seconds)
-            frame, dc_energy = plant.advance(request, temp[i], duration)
+            # The EMS average-energy target is independent of the instantaneous
+            # physical AC surplus/deficit, referred to the battery terminals.
+            bus_cap = (max(0., load[i] - pv[i]) / c.discharge_efficiency if request > 0
+                       else max(0., pv[i] - load[i]) * c.charge_efficiency if request < 0 else 0.)
+            frame, dc_energy = plant.advance(request, temp[i], duration, bus_cap_dc_kw=bus_cap)
             frame["time"] = profiles.index[0] + pd.to_timedelta(frame.elapsed_s, unit="s")
             frames.append(frame)
             charge += max(0., -dc_energy)
@@ -317,15 +416,16 @@ def simulate_electrochemical(c, profiles, pv_kwp, pack_ah, cfg, mpc_config, radi
     summary = {
         "model": cfg.model, "parameter_set": cfg.parameter_set, "forecast": mpc_config.forecast,
         "radius_factor": radius_factor, "hours": len(profiles), "runtime_s": perf_counter() - started,
-        "series_cells": plant.ns, "parallel_cells": plant.np,
-        "requested_pack_ah": pack_ah, "actual_pack_ah": plant.np * plant.cell_ah,
-        "actual_pack_nominal_kwh": plant.nominal_kwh,
+        **plant.pack.metadata(pack_ah, plant.soc_min, plant.soc_max),
         "voltage_min_v": trace.voltage_v.min(), "voltage_max_v": trace.voltage_v.max(),
         "voltage_guard_min_v": plant.v_min, "voltage_guard_max_v": plant.v_max,
         "soc_min": trace.soc.min(), "soc_max": trace.soc.max(),
         "soc_limit_min": plant.soc_min, "soc_limit_max": plant.soc_max,
         "predictions": plant.predictions, "rejected_predictions": plant.rejected_predictions,
         "limited_intervals": int(sum(bool(f.constraint_limited.iloc[0]) for f in frames)),
+        "power_residual_abs_kwh": float(sum(
+            abs(f.power_residual_kw.iloc[0]) * (f.elapsed_s.iloc[-1] - f.elapsed_s.iloc[0]) / 3600
+            for f in frames)),
         "completed_hours": (trace.elapsed_s.iloc[-1] - trace.elapsed_s.iloc[0]) / 3600,
         "termination": "final time",
         **{key: float(last[key]) for key in VARIABLES if key.endswith(("_ah", "_pct"))},
@@ -391,7 +491,11 @@ def run_cell_study(c, profiles, selected, cfg, mpc_config, output_dir, show=Fals
         "scope": "Independent fresh-cell windows; coarse sizing still uses empirical ageing.",
         "soc_definition": "Negative electrode bulk stoichiometry relative to beginning-of-life SOC endpoints.",
         "capacity_proxy": "Nominal energy times (1 - max(LLI, negative LAM, positive LAM)/100); not a capacity test.",
-        "pack_assumption": "Identical balanced cells; Ns*Np*Icell*Vcell; explicit DC/AC efficiencies.",
+        "pack": c.pack_spec(float(selected.requested_pack_ah)).metadata(
+            float(selected.requested_pack_ah), c.soc_min, min(c.soc_max, cfg.soc_ceiling)),
+        "pack_assumption": "Shared balanced-pack specification; Ns*Np*Icell*Vcell; converter-only DC/AC efficiencies, with internal cell losses resolved by DFN.",
+        "pv_power_definition": "Available generation at the common AC bus after PVGIS system losses; no second PV loss factor.",
+        "power_interface": "Minimise average-energy mismatch on a coarse current grid with local refinement, under an independent instantaneous bus cap; finite search is not a global optimality guarantee.",
         "controller": "Hourly energy LP with live state feedback and shrinking first interval; nonlinear DFN feasibility prediction before every current action.",
     }
     (output_dir / "run_metadata.json").write_text(json.dumps(metadata, indent=2, default=str), encoding="utf-8")
@@ -400,7 +504,7 @@ def run_cell_study(c, profiles, selected, cfg, mpc_config, output_dir, show=Fals
         for factor in cfg.particle_radius_factors:
             print(f"{cfg.model} coupled degradation: {label}, radius x{factor:g}, {len(window)} h...", flush=True)
             summary, trace, dispatch = simulate_electrochemical(
-                c, window, float(selected.pv_kwp), float(selected.initial_capacity_ah), cfg, mpc_config, factor)
+                c, window, float(selected.pv_kwp), float(selected.requested_pack_ah), cfg, mpc_config, factor)
             folder = output_dir / f"{label}_radius_{factor:g}"
             folder.mkdir(parents=True, exist_ok=True)
             trace.to_csv(folder / "cell_trace.csv", index_label="time")
