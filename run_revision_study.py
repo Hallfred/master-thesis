@@ -688,22 +688,64 @@ def write_json(path, value):
     Path(path).write_text(json.dumps(value, indent=2, default=str), encoding="utf-8")
 
 
-def run(profiles_path, archive_metadata_path, output_dir):
+def run(profiles_path, archive_metadata_path, output_dir, *, archive_selected_path=None):
     profiles_path = Path(profiles_path)
     archive_metadata_path = Path(archive_metadata_path)
+    archived_selected_path = (Path(archive_selected_path) if archive_selected_path is not None
+                              else archive_metadata_path.with_name("selected_design.csv"))
     output_dir = Path(output_dir)
     if output_dir.exists():
         raise FileExistsError(f"Refusing to overwrite existing revision output: {output_dir}")
-    case, profiles, archived_metadata = load_reference(profiles_path, archive_metadata_path)
+    for source in (profiles_path, archive_metadata_path, archived_selected_path):
+        if not source.is_file():
+            raise FileNotFoundError(f"Missing archived input: {source}")
+
+    # Only the invocation that creates this directory may record a failed run.
+    # Keep the exclusive mkdir outside the handler, including for concurrent starts.
     output_dir.mkdir(parents=True)
+    try:
+        return _run_in_new_directory(profiles_path, archive_metadata_path,
+                                     archived_selected_path, output_dir)
+    except Exception as exc:
+        # Keep the failure record for an interrupted analysis and re-raise the original error.
+        metadata_path = output_dir / "run_metadata.json"
+        if metadata_path.exists():
+            try:
+                metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+                metadata["status"] = "failed"
+                metadata["failure"] = {
+                    "type": type(exc).__name__,
+                    "message": str(exc),
+                    "traceback": traceback.format_exc(),
+                }
+                write_json(metadata_path, metadata)
+            except (OSError, ValueError, TypeError):
+                pass
+        raise
+
+
+def _run_in_new_directory(profiles_path, archive_metadata_path, archived_selected_path, output_dir):
     input_dir = output_dir / "inputs"
     input_dir.mkdir()
     local_profiles = input_dir / "hourly_profiles.csv"
     shutil.copy2(profiles_path, local_profiles)
-    shutil.copy2(archive_metadata_path, input_dir / "archived_reference_metadata.json")
+    local_metadata = input_dir / "archived_reference_metadata.json"
+    local_selected = input_dir / "selected_design.csv"
+    shutil.copy2(archive_metadata_path, local_metadata)
+    shutil.copy2(archived_selected_path, local_selected)
+    # Parse the same bytes that the run archives and hashes.
+    case, profiles, archived_metadata = load_reference(local_profiles, local_metadata)
+    baseline_fields = ("pv_kwp", "requested_pack_ah", "served_pct", "end_soh_pct",
+                       "unserved_kwh", "curtailed_kwh", "example_cost_eur")
+    selection = pd.read_csv(local_selected)
+    if len(selection) != 1 or not set(baseline_fields).issubset(selection.columns):
+        raise ValueError(f"Expected one archived design with all baseline fields: {archived_selected_path}")
+    archived_selected = selection.iloc[0]
+    if not np.isfinite(archived_selected[list(baseline_fields)].to_numpy(dtype=float)).all():
+        raise ValueError("Archived baseline metrics must be finite")
     source_files = [
         Path("pv_battery_model.py"), Path("locations.py"),
-        Path("run_revision_study.py"), Path("requirements.txt"),
+        Path("run_revision_study.py"), Path("check_madrid.py"), Path("requirements.txt"),
         *sorted(Path("tests").glob("*.py")),
     ]
     source_dir = output_dir / "source_snapshot"
@@ -751,6 +793,14 @@ def run(profiles_path, archive_metadata_path, output_dir):
             "timestamps": "hourly, UTC, start-inclusive/end-exclusive; household load shaped in Europe/Madrid local time",
             "archived_weather_provenance": archived_metadata.get("provenance", {}),
         },
+        "reference_inputs": {
+            name: {"archive_path": str(original), "copied_path": str(local),
+                   "sha256": sha256_file(local)}
+            for name, original, local in (
+                ("metadata", archive_metadata_path, local_metadata),
+                ("selected_design", archived_selected_path, local_selected),
+            )
+        },
         "reference_case": {
             **case.__dict__,
             "pv_options_kwp": list(case.pv_options_kwp),
@@ -764,18 +814,15 @@ def run(profiles_path, archive_metadata_path, output_dir):
     }
     write_json(output_dir / "run_metadata.json", provenance)
 
-    print("Reproducing archived 48-design baseline...", flush=True)
+    baseline_count = len(case.pv_options_kwp) * len(case.battery_options_ah)
+    print(f"Reproducing archived {baseline_count}-design baseline...", flush=True)
     archived_case = replace(case)
     baseline_trials, baseline_selected = size_system(archived_case, profiles)
-    archived_selected_path = ARCHIVE / "results/rule_based/selected_design.csv"
-    archived_selected = pd.read_csv(archived_selected_path).iloc[0]
-    baseline_fields = ("pv_kwp", "requested_pack_ah", "served_pct", "end_soh_pct",
-                       "unserved_kwh", "curtailed_kwh", "example_cost_eur")
     baseline_differences = {
-        field: float(getattr(baseline_selected, field) - archived_selected[field])
+        field: abs(float(baseline_selected[field]) - float(archived_selected[field]))
         for field in baseline_fields
     }
-    if any(abs(value) > 1e-8 for value in baseline_differences.values()):
+    if any(not np.isfinite(value) or value > 1e-8 for value in baseline_differences.values()):
         raise AssertionError(f"Reproduced baseline differs from archived selected outputs: {baseline_differences}")
     baseline_trials.to_csv(output_dir / "archived_baseline_reproduction_trials.csv", index=False)
     pd.DataFrame([baseline_selected]).to_csv(
@@ -1103,27 +1150,18 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profiles", type=Path, default=DEFAULT_PROFILES)
     parser.add_argument("--archive-metadata", type=Path, default=DEFAULT_METADATA)
+    parser.add_argument("--archive-selected", type=Path,
+                        help="Original baseline selected_design.csv (defaults to the file "
+                             "beside --archive-metadata, including for custom archives)")
     parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args(argv)
     if args.output_dir is None:
         run_id = f"revision_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:8]}"
         args.output_dir = ARCHIVE / run_id
     try:
-        run(args.profiles, args.archive_metadata, args.output_dir)
-    except (AssertionError, FileExistsError, OSError, ValueError, RuntimeError) as exc:
-        metadata_path = args.output_dir / "run_metadata.json"
-        if metadata_path.exists():
-            try:
-                metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-                metadata["status"] = "failed"
-                metadata["failure"] = {
-                    "type": type(exc).__name__,
-                    "message": str(exc),
-                    "traceback": traceback.format_exc(),
-                }
-                write_json(metadata_path, metadata)
-            except (OSError, ValueError):
-                pass
+        run(args.profiles, args.archive_metadata, args.output_dir,
+            archive_selected_path=args.archive_selected)
+    except (AssertionError, OSError, ValueError, RuntimeError) as exc:
         parser.exit(1, f"Error: {exc}\n")
 
 

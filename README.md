@@ -106,6 +106,21 @@ first checks the original 48-design selection, then evaluates an expanded and re
 760-design grid plus sensitivity cases. This dedicated analysis is separate from the
 default sizing grid in `pv_battery_model.py`.
 
+The generated `results/` tree is excluded from Git. With the original local archive
+available, run `python check_madrid.py` from the repository root for a **read-only**
+check of submitted run `20261201T174331Z_4739d62d`. For a relocated run, pass its
+revision directory as the sole argument. This standard-library script verifies saved
+source and profile hashes and independently replays the 7.25 kWp / 425 Ah design
+against the report's printed metrics. It skips the sizing search and does not
+validate the battery physics.
+
+The full study needs the original hourly profile, baseline metadata and
+**48-design baseline winner**. By default `selected_design.csv` is read beside
+the baseline `run_metadata.json`. For separate paths, use `--profiles`,
+`--archive-metadata` and `--archive-selected`. Preserve the original comparator
+when relocating older runs. The expanded 760-design selection is a different file.
+New runs save and hash all three input files.
+
 From the repository root, run:
 
 ```sh
